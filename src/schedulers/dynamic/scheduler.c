@@ -218,7 +218,7 @@ static bool _Scheduler_stp_violated(DynamicScheduler* self, Reaction* reaction, 
  */
 static bool _Scheduler_check_and_handle_deadline_violations(DynamicScheduler* self, Reaction* reaction) {
   if (self->env->get_lag(self->env) >= reaction->deadline) {
-    LF_WARN(SCHED, "Deadline violation detected for %s->reaction_%d", reaction->parent->name, reaction->index);
+    LF_WARN(SCHED, "Deadline violation detected for %s->reaction_%zu", reaction->parent->name, reaction->index);
     reaction->deadline_violation_handler(reaction);
     return true;
   }
@@ -238,14 +238,14 @@ void Scheduler_run_timestep(Scheduler* untyped_self) {
     // Only federated programs can have STP violations.
     if (self->env->is_federated && _Scheduler_stp_violated(self, reaction, &late_tag)) {
       if (reaction->stp_violation_handler != NULL) {
-        LF_WARN(SCHED, "STP violation on %s->reaction_%d, invoking handler", reaction->parent->name, reaction->index);
+        LF_WARN(SCHED, "STP violation on %s->reaction_%zu, invoking handler", reaction->parent->name, reaction->index);
         reaction->stp_violation_handler(reaction);
         violation_handled = true;
       } else {
         // No handler, execute the deadline violation handler or the reaction body with
         // the late input. The values they write are intended for the late tag, so the
         // violation is passed downstream to the reactions triggered by them.
-        LF_WARN(SCHED, "STP violation on %s->reaction_%d and no handler declared. Executing with a late input",
+        LF_WARN(SCHED, "STP violation on %s->reaction_%zu and no handler declared. Executing with a late input",
                 reaction->parent->name, reaction->index);
         self->super.intended_tag = late_tag;
       }
@@ -260,7 +260,7 @@ void Scheduler_run_timestep(Scheduler* untyped_self) {
 
     // If no violation handler was invoked, execute the reaction body.
     if (!violation_handled) {
-      LF_DEBUG(SCHED, "Executing %s->reaction_%d", reaction->parent->name, reaction->index);
+      LF_DEBUG(SCHED, "Executing %s->reaction_%zu", reaction->parent->name, reaction->index);
       reaction->body(reaction);
     }
 
