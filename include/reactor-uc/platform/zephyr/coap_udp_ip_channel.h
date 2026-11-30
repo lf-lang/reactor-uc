@@ -86,12 +86,23 @@
 #define COAP_UDP_IP_CHANNEL_CONNECT_WINDOW 16
 #endif
 
-/** Stack size and priority of the client thread (ACKs, retransmissions, connect requests). */
+/** Stack size of the client thread (ACKs, retransmissions, connect requests). */
 #ifndef COAP_UDP_IP_CHANNEL_CLIENT_STACK_SIZE
 #define COAP_UDP_IP_CHANNEL_CLIENT_STACK_SIZE 1536
 #endif
+/**
+ * Zephyr priority of the client thread. By default the same as Zephyr's CoAP server thread (coap_server.c: the lowest
+ * cooperative priority with CONFIG_NET_TC_THREAD_COOPERATIVE, else the lowest preemptive one), so that answering
+ * requests (server) and sending our own requests, retransmissions and connects (client) get the CPU alike. With a
+ * low preemptive priority (10) the client of a hub with 118 neighbors was starved by the busy server and the runtime:
+ * it sent ~100 connect requests in 150 s and never connected to its neighbors (Metronome, n = 118).
+ */
 #ifndef COAP_UDP_IP_CHANNEL_CLIENT_THREAD_PRIORITY
-#define COAP_UDP_IP_CHANNEL_CLIENT_THREAD_PRIORITY 10
+#if defined(CONFIG_NET_TC_THREAD_COOPERATIVE)
+#define COAP_UDP_IP_CHANNEL_CLIENT_THREAD_PRIORITY K_PRIO_COOP(CONFIG_NUM_COOP_PRIORITIES - 1)
+#else
+#define COAP_UDP_IP_CHANNEL_CLIENT_THREAD_PRIORITY K_PRIO_PREEMPT(CONFIG_NUM_PREEMPT_PRIORITIES - 1)
+#endif
 #endif
 
 /**

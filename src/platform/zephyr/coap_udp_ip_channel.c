@@ -777,8 +777,8 @@ static bool _CoapUdpIpChannel_init_globals(int family) {
   }
 
   k_thread_create(&coap_client_thread, coap_client_stack, K_THREAD_STACK_SIZEOF(coap_client_stack),
-                  _CoapUdpIpChannel_client_thread, NULL, NULL, NULL,
-                  K_PRIO_PREEMPT(COAP_UDP_IP_CHANNEL_CLIENT_THREAD_PRIORITY), 0, K_NO_WAIT);
+                  _CoapUdpIpChannel_client_thread, NULL, NULL, NULL, COAP_UDP_IP_CHANNEL_CLIENT_THREAD_PRIORITY, 0,
+                  K_NO_WAIT);
   k_thread_name_set(&coap_client_thread, "lf_coap_client");
 
   COAP_UDP_IP_CHANNEL_INFO("Initialized: send queue of %d messages per channel, max message size %d bytes, "
