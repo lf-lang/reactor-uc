@@ -547,6 +547,22 @@ static int _CoapUdpIpChannel_next_due_locked(struct sockaddr* remote, int32_t* w
   return 0;
 }
 
+/**
+ * Handle every datagram that is waiting in the client socket (ACKs and responses), without blocking. Called between
+ * the sends of the client thread, too: with many requests in flight (a hub with 118 neighbors), sending everything that
+ * is due first kept the ACKs unread in the socket for seconds; they held all RX packets, the driver dropped every other
+ * frame, and new retransmissions became due faster than the loop sent them (Metronome, n = 118).
+ */
+static void _CoapUdpIpChannel_client_drain_socket(uint8_t* rx, size_t rx_size) {
+  struct sockaddr from;
+  socklen_t from_len = sizeof(from);
+  int len;
+  while ((len = zsock_recvfrom(coap_sock, rx, rx_size, ZSOCK_MSG_DONTWAIT, &from, &from_len)) > 0) {
+    _CoapUdpIpChannel_handle_datagram(rx, len, &from);
+    from_len = sizeof(from);
+  }
+}
+
 static void _CoapUdpIpChannel_client_thread(void* p1, void* p2, void* p3) {
   (void)p1;
   (void)p2;
@@ -554,7 +570,7 @@ static void _CoapUdpIpChannel_client_thread(void* p1, void* p2, void* p3) {
   uint8_t rx[COAP_UDP_IP_CHANNEL_RX_SIZE];
 
   while (true) {
-    // Send everything that is due
+    // Send everything that is due, and handle the ACKs that arrived in between
     int32_t wait_ms;
     struct sockaddr remote;
     while (true) {
@@ -568,6 +584,7 @@ static void _CoapUdpIpChannel_client_thread(void* p1, void* p2, void* p3) {
         continue;
       }
       (void)_CoapUdpIpChannel_send_packet(coap_client_tx_buf, len, &remote);
+      _CoapUdpIpChannel_client_drain_socket(rx, sizeof(rx));
     }
 
     // Wait for ACKs, a wake-up or the next deadline
@@ -586,13 +603,7 @@ static void _CoapUdpIpChannel_client_thread(void* p1, void* p2, void* p3) {
       (void)zvfs_eventfd_read(coap_wake_fd, &value);
     }
     if (fds[0].revents & ZSOCK_POLLIN) {
-      struct sockaddr from;
-      socklen_t from_len = sizeof(from);
-      int len;
-      while ((len = zsock_recvfrom(coap_sock, rx, sizeof(rx), ZSOCK_MSG_DONTWAIT, &from, &from_len)) > 0) {
-        _CoapUdpIpChannel_handle_datagram(rx, len, &from);
-        from_len = sizeof(from);
-      }
+      _CoapUdpIpChannel_client_drain_socket(rx, sizeof(rx));
     }
   }
 }
