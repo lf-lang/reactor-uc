@@ -126,11 +126,16 @@
 #endif
 
 /**
- * Delay before the next round of connect attempts after a connect failed. Kept short, so that peers that boot late
- * are retried soon (all peers that are still not connected are retried round-robin in every round).
+ * Delay before the next connect attempt of a channel after a failed connect or a lost connection: starts at
+ * COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS (short, so that peers that boot late are found soon), doubles with every
+ * failed attempt up to COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS and is randomized to [delay / 2, delay]. A fixed
+ * delay let the 118 neighbors of an overloaded hub keep its request rate at twice what it could handle.
  */
 #ifndef COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS
 #define COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS 100
+#endif
+#ifndef COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS
+#define COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS 5000
 #endif
 
 /** Upper bound close_connection and free wait until the send queue is acknowledged. */
@@ -194,6 +199,7 @@ struct CoapUdpIpChannel {
   uint16_t tx_mid;          // CoAP message ID of the request in flight
   uint32_t tx_timeout_ms;   // current ACK timeout (doubles with every retransmission)
   uint32_t tx_deadline_ms;  // k_uptime_get_32() of the next retransmission, or of the next connect attempt
+  uint8_t connect_failures; // failed connect attempts since the last successful connect (reconnect backoff)
 
   uint8_t queue_head;     // index of the oldest message
   uint8_t queue_count;    // number of queued messages, incl. the one in flight
