@@ -13,8 +13,10 @@ runs:
       id: lf-srcgen-cache
       uses: actions/cache@v4
       with:
-        path: test/lf/src-gen
-        key: lf-srcgen-${{ runner.os }}-${{ hashFiles('.gitmodules', 'lfc/**/*.kt', 'lfc/**/*.java', 'lfc/**/*.gradle*', 'test/lf/src/**/*.lf', 'cmake/lfc.cmake', 'test/lf/lf_tests.cmake', 'test/lf/lf_test_functions.cmake') }}
+        # ulfc writes the generated tests to test/src-gen (see LF_TEST_BUILD_DIR in test/lf/lf_tests.cmake).
+        # The key covers the whole generator and all test sources, so any change to either regenerates them.
+        path: test/src-gen
+        key: lf-srcgen-${{ runner.os }}-${{ hashFiles('.gitmodules', 'ulf/**', 'test/lf/src/**', 'cmake/ulfc.cmake', 'test/lf/lf_tests.cmake', 'test/lf/lf_test_functions.cmake') }}
 
     - uses: ./.github/actions/lingua-franca
       if: steps.lf-srcgen-cache.outputs.cache-hit != 'true'
