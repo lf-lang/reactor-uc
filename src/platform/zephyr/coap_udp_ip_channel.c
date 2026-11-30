@@ -219,6 +219,26 @@ static void _CoapUdpIpChannel_set_state_locked(CoapUdpIpChannel* self, NetworkCh
   }
 }
 
+/**
+ * Must be called with coap_lock held. Delay before the next connect attempt of @p self after a failed connect or a
+ * lost connection: COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS, doubled with every failed attempt since the last successful
+ * connect, at most COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS, randomized to [delay / 2, delay] so that the peers of a
+ * hub do not reconnect in lock-step.
+ */
+static uint32_t _CoapUdpIpChannel_reconnect_delay_locked(CoapUdpIpChannel* self) {
+  uint32_t delay = COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS;
+  for (uint8_t i = 0; i < self->connect_failures && delay < COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS; i++) {
+    delay *= 2;
+  }
+  if (delay > COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS) {
+    delay = COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS;
+  }
+  if (self->connect_failures < UINT8_MAX) {
+    self->connect_failures++;
+  }
+  return delay / 2 + sys_rand32_get() % (delay / 2 + 1);
+}
+
 static bool _CoapUdpIpChannel_needs_connect_locked(const CoapUdpIpChannel* self) {
   if (self->tx_kind != COAP_REQUEST_NONE) {
     return false;
@@ -368,11 +388,12 @@ static int _CoapUdpIpChannel_handle_answer_locked(CoapUdpIpChannel* self, bool r
     COAP_UDP_IP_CHANNEL_DEBUG("Connect response: %d", reset ? -1 : code);
     if (self->state == NETWORK_CHANNEL_STATE_CONNECTION_IN_PROGRESS) {
       if (success) {
+        self->connect_failures = 0;
         _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTED);
       } else {
         COAP_UDP_IP_CHANNEL_WARN("Connect failed (%d) => try again", reset ? -1 : code);
         _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTION_FAILED);
-        self->tx_deadline_ms = k_uptime_get_32() + COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS;
+        self->tx_deadline_ms = k_uptime_get_32() + _CoapUdpIpChannel_reconnect_delay_locked(self);
       }
     }
     return 0;
@@ -389,7 +410,7 @@ static int _CoapUdpIpChannel_handle_answer_locked(CoapUdpIpChannel* self, bool r
       COAP_UDP_IP_CHANNEL_ERR("Message was rejected (%d) => lost connection", reset ? -1 : code);
       if (self->state == NETWORK_CHANNEL_STATE_CONNECTED) {
         _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_LOST_CONNECTION);
-        self->tx_deadline_ms = k_uptime_get_32(); // reconnect right away
+        self->tx_deadline_ms = k_uptime_get_32() + _CoapUdpIpChannel_reconnect_delay_locked(self); // reconnect soon
       }
       return 0;
     }
@@ -456,7 +477,7 @@ static void _CoapUdpIpChannel_handle_timeout_locked(CoapUdpIpChannel* self, uint
     COAP_UDP_IP_CHANNEL_DEBUG("Connect timed out");
     if (self->state == NETWORK_CHANNEL_STATE_CONNECTION_IN_PROGRESS) {
       _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTION_FAILED);
-      self->tx_deadline_ms = now + COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS;
+      self->tx_deadline_ms = now + _CoapUdpIpChannel_reconnect_delay_locked(self);
     }
     break;
   case COAP_REQUEST_DISCONNECT:
@@ -469,7 +490,7 @@ static void _CoapUdpIpChannel_handle_timeout_locked(CoapUdpIpChannel* self, uint
     COAP_UDP_IP_CHANNEL_ERR("Message was not acknowledged => lost connection");
     if (self->state == NETWORK_CHANNEL_STATE_CONNECTED) {
       _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_LOST_CONNECTION);
-      self->tx_deadline_ms = now; // reconnect right away
+      self->tx_deadline_ms = now + _CoapUdpIpChannel_reconnect_delay_locked(self); // reconnect soon
     }
     break;
   default:
@@ -1077,6 +1098,7 @@ void CoapUdpIpChannel_ctor(CoapUdpIpChannel* self, const char* remote_address, i
   self->tx_mid = 0;
   self->tx_timeout_ms = 0;
   self->tx_deadline_ms = 0;
+  self->connect_failures = 0;
   self->queue_head = 0;
   self->queue_count = 0;
   self->last_rx_mid_valid = false;
