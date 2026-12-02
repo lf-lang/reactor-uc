@@ -26,12 +26,38 @@ static void ClockSynchronization_correct_clock(ClockSynchronization* self, Clock
   FederatedEnvironment* env_fed = (FederatedEnvironment*)self->env;
   LF_DEBUG(CLOCK_SYNC, "RTT: " PRINTF_TIME " OWD: " PRINTF_TIME " offset: " PRINTF_TIME, rtt, owd, clock_offset);
 
+  // Discard rounds whose RTT is far above the recent minimum (see CLOCK_SYNC_RTT_FILTER_K): a delayed message
+  // (retransmission, queueing) makes the round asymmetric and its offset wrong by up to (rtt - min_rtt) / 2.
+  interval_t min_rtt = FOREVER;
+  for (size_t i = 0; i < self->rtt_count; i++) {
+    if (self->rtt_window[i] < min_rtt) {
+      min_rtt = self->rtt_window[i];
+    }
+  }
+  self->rtt_window[self->rtt_next] = rtt;
+  self->rtt_next = (self->rtt_next + 1) % CLOCK_SYNC_RTT_WINDOW;
+  if (self->rtt_count < CLOCK_SYNC_RTT_WINDOW) {
+    self->rtt_count++;
+  } else if (self->has_initial_sync) {
+    interval_t max_rtt = CLOCK_SYNC_RTT_FILTER_K * min_rtt;
+    if (max_rtt < min_rtt + 2 * CLOCK_SYNC_RTT_FILTER_J) {
+      max_rtt = min_rtt + 2 * CLOCK_SYNC_RTT_FILTER_J;
+    }
+    if (rtt > max_rtt) {
+      LF_WARN(CLOCK_SYNC, "Discarding sync round with RTT " PRINTF_TIME " (minimum " PRINTF_TIME ")", rtt, min_rtt);
+      return;
+    }
+  }
+
   // Step the clock (forwards or backwards) whenever the offset is too large to slew away
   // in reasonable time. This is deliberately not restricted to the first round: a master
   // that steps its own clock, or a link that returns after an outage, produces a large
   // offset later on too, and slewing that at the servo's clamped rate takes minutes.
+  // After the first sync, step only if the offset is certainly above the threshold: the true offset lies within
+  // clock_offset +- rtt / 2. A round in between (e.g. one delayed message) is handled by the servo instead.
   interval_t clock_offset_abs = clock_offset > 0 ? clock_offset : -clock_offset;
-  if (clock_offset_abs > CLOCK_SYNC_INITAL_STEP_THRESHOLD) {
+  if (clock_offset_abs > CLOCK_SYNC_INITAL_STEP_THRESHOLD &&
+      (!self->has_initial_sync || clock_offset_abs - owd > CLOCK_SYNC_INITAL_STEP_THRESHOLD)) {
     LF_INFO(CLOCK_SYNC,
             "Clock offset to grand master is " PRINTF_TIME " which is greater than the step threshold. Stepping clock",
             clock_offset);
@@ -400,6 +426,8 @@ void ClockSynchronization_ctor(ClockSynchronization* self, Environment* env, Nei
   self->sequence_number = -1;
   // Initialize explicitly
   self->has_initial_sync = false;
+  self->rtt_count = 0;
+  self->rtt_next = 0;
   if (is_grandmaster) {
     self->my_priority = GRANDMASTER_PRIORITY;
   } else {
