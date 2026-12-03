@@ -7,6 +7,8 @@
 #include "proto/message.pb.h"
 
 #define CLOCK_SYNC_DEFAULT_PERIOD SEC(1)
+// Servo gains for a sync period of 1 s (linuxptp's defaults). ClockSynchronization_ctor scales them down for longer
+// periods.
 #define CLOCK_SYNC_DEFAULT_KP 0.7            // Default value from linuxptp
 #define CLOCK_SYNC_DEFAULT_KI 0.3            // Default value from linuxptp
 #define CLOCK_SYNC_DEFAULT_MAX_ADJ 200000000 // This is the default max-ppb value for linuxptp
@@ -42,8 +44,8 @@ typedef struct {
 
 /** Parameters and state needed by the clock servo. */
 typedef struct {
-  float Kp;                     // Kp of the PID controller
-  float Ki;                     // Ki of the PID controller.
+  float Kp;                     // Kp of the PID controller, scaled to the sync period.
+  float Ki;                     // Ki of the PID controller, scaled to the sync period.
   interval_t accumulated_error; // The accumulated error (multiplied by Ki)
   interval_t last_error;        // The error from the last iteration (used to calculate the derivative)
   interval_t clamp;             // The maximum adjustment that the servo can make in one iteration.

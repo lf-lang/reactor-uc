@@ -448,9 +448,17 @@ void ClockSynchronization_ctor(ClockSynchronization* self, Environment* env, Nei
     self->neighbor_clock[i].priority = UNKNOWN_PRIORITY;
   }
 
-  // Initialize the servo.
-  self->servo.Kp = servo_kp;
-  self->servo.Ki = servo_ki;
+  // Initialize the servo. The correction is a frequency offset that stays in effect for a whole sync period, so the
+  // offset it removes per round is the gain times the period. servo_kp and servo_ki are the gains for a period of one
+  // second (linuxptp's defaults). For a longer period, they are scaled down by 1 s / period, as linuxptp's
+  // kp_norm_max and ki_norm_max do. This keeps the loop gain per round at most servo_kp and servo_ki. Without the
+  // scaling, the default gains make the servo oscillate at a period of 2 s and diverge at 5 s.
+  float gain_scale = 1.0F;
+  if (period > SEC(1)) {
+    gain_scale = (float)SEC(1) / (float)period;
+  }
+  self->servo.Kp = servo_kp * gain_scale;
+  self->servo.Ki = servo_ki * gain_scale;
   self->servo.accumulated_error = 0;
   self->servo.last_error = 0;
   self->servo.clamp = max_adj;
