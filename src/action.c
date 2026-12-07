@@ -2,6 +2,9 @@
 #include "reactor-uc/environment.h"
 #include "reactor-uc/logging.h"
 #include "reactor-uc/trigger.h"
+#ifdef SCHEDULER_DYNAMIC
+#include "reactor-uc/schedulers/dynamic/scheduler.h"
+#endif
 
 #include <string.h>
 
@@ -119,6 +122,22 @@ lf_ret_t Action_schedule(Action* self, interval_t offset, const void* value) {
     tag.time = base_tag.time;
     tag.microstep = base_tag.microstep + 1;
   }
+
+#ifdef SCHEDULER_DYNAMIC
+  // Deliver repeated zero-delay schedules of one deferred logical action at successive microsteps.
+  if (self->events_scheduled > 0 && self->type == LOGICAL_ACTION && total_offset == 0 && self->min_spacing == 0 &&
+      self->policy == ACTION_POLICY_DEFER) {
+    EventQueue* queue = ((DynamicScheduler*)sched)->event_queue;
+    Event probe = EVENT_INIT(tag, (Trigger*)self, NULL);
+    while (queue->find_equal_same_tag(queue, (AbstractEvent*)&probe) != NULL) {
+      if (probe.super.tag.microstep == UINT32_MAX) {
+        return LF_INVALID_TAG;
+      }
+      probe.super.tag.microstep++;
+    }
+    tag = probe.super.tag;
+  }
+#endif
 
   // Only allocate and copy payload if a new event is actually being scheduled. In the case of "drop" and "replace"
   // policies we don't want to allocate a new payload.
