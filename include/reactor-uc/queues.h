@@ -126,8 +126,8 @@ void EventQueue_ctor(EventQueue* self, ArbitraryEvent* array, size_t capacity);
 /**
  * @brief Remove every event of @p trigger, copying it into @p out.
  *
- * All or nothing: when more than @p capacity events match, nothing is removed and
- * LF_VALUE_BUFFER_FULL is returned.
+ * When more than @p capacity events match, @p capacity of them are removed, the rest stay
+ * queued and LF_VALUE_BUFFER_FULL is returned.
  */
 lf_ret_t EventQueue_take_by_trigger(EventQueue* self, Trigger* trigger, Event* out, size_t capacity, size_t* count);
 

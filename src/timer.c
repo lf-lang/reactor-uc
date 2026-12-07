@@ -21,6 +21,11 @@ void Timer_cleanup(Trigger* _self) {
   Scheduler* sched = env->scheduler;
   _self->is_present = false;
 
+  if (self->skip_periodic_rearm) {
+    self->skip_periodic_rearm = false;
+    return;
+  }
+
   // Schedule next event unless it is a single-shot timer.
   if (self->period > NEVER) {
     tag_t next_tag = lf_delay_tag(sched->current_tag(sched), self->period);
@@ -41,6 +46,7 @@ void Timer_ctor(Timer* self, Reactor* parent, instant_t offset, interval_t perio
   self->observers.size = observers_size;
   self->observers.num_registered = 0;
   LfGate_ctor(&self->gate);
+  self->skip_periodic_rearm = false;
 
   Trigger_ctor(&self->super, TRIG_TIMER, parent, NULL, Timer_prepare, Timer_cleanup);
 }

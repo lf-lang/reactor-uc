@@ -56,7 +56,7 @@ struct Action {
    */
   lf_ret_t (*schedule)(Action* self, interval_t offset, const void* value);
   // Gate condition for scheduling events on this action. If the gate is closed, the event will not be scheduled.
-  LfGate schedule_gate;
+  LfGate gate;
 };
 
 void Action_ctor(Action* self, ActionType type, ActionPolicy policy, interval_t min_offset, interval_t min_spacing,
