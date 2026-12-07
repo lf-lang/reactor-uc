@@ -45,7 +45,10 @@ struct TcpIpChannel {
   // required for callbacks
   pthread_t worker_thread;
   pthread_attr_t worker_thread_attr;
-  char worker_thread_stack[TCP_IP_CHANNEL_RECV_THREAD_STACK_SIZE];
+  // Used as the stack of the receive thread (pthread_attr_setstack). A plain char array is only byte-aligned, but
+  // the ABIs require an aligned stack pointer (e.g. 8 bytes on ARM AAPCS, 16 on x86-64); a misaligned stack breaks
+  // 64-bit varargs (garbage timestamps and tags in log lines printed from the receive thread on Zephyr).
+  char worker_thread_stack[TCP_IP_CHANNEL_RECV_THREAD_STACK_SIZE] __attribute__((aligned(16)));
 
   FederatedConnectionBundle* federated_connection;
   void (*receive_callback)(FederatedConnectionBundle* conn, const FederateMessage* message);
