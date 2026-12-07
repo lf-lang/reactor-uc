@@ -5,7 +5,8 @@
 /* One small program shared by every extension test:
  *
  *   startup  -> on_startup   runs `at_startup`, the step a test needs at the start tag
- *   timer    -> on_timer     fires once, 5 ms after start
+ *   timer    -> on_timer     fires 5 ms after start, once unless `timer_period` is set,
+ *                            then runs `at_timer` and stops the program at its third run
  *   action   -> on_action    deadline 1 ms, missed when `late` is set
  *               entry        has no trigger: only an extension can enqueue it
  *   shutdown -> on_shutdown
@@ -16,11 +17,14 @@
 
 static TestHooks hooks;
 static void (*at_startup)(void* self);
+static void (*at_timer)(void* self);
+static interval_t timer_period;
 static bool late;
 static bool reaction_gate_open, timer_gate_open, action_gate_open;
 
 static int timer_runs, action_runs, deadline_misses, entry_runs;
 static instant_t timer_time;
+static instant_t timer_times[3];
 static int action_values[4];
 static instant_t action_times[4];
 static tag_t entry_tag;
@@ -73,7 +77,16 @@ LF_DEFINE_REACTION_BODY(Ext, on_timer) {
   LF_SCOPE_SELF(Ext);
   LF_SCOPE_ENV();
   timer_time = elapsed(env);
+  if (timer_runs < 3) {
+    timer_times[timer_runs] = timer_time;
+  }
   timer_runs++;
+  if (at_timer != NULL) {
+    at_timer(self);
+  }
+  if (timer_runs == 3) {
+    env->request_shutdown(env, 0);
+  }
 }
 
 LF_DEFINE_REACTION_BODY(Ext, on_action) {
@@ -112,7 +125,7 @@ LF_REACTOR_CTOR_SIGNATURE(Ext) {
   LF_INITIALIZE_REACTION(Ext, on_shutdown, NEVER);
   LF_INITIALIZE_STARTUP(Ext);
   LF_INITIALIZE_SHUTDOWN(Ext);
-  LF_INITIALIZE_TIMER(Ext, timer, MSEC(5), NEVER);
+  LF_INITIALIZE_TIMER(Ext, timer, MSEC(5), timer_period);
   LF_INITIALIZE_ACTION(Ext, action, MSEC(0), MSEC(0));
   LF_STARTUP_REGISTER_EFFECT(self->on_startup);
   LF_SHUTDOWN_REGISTER_EFFECT(self->on_shutdown);
@@ -129,7 +142,7 @@ LF_REACTOR_CTOR_SIGNATURE(Ext) {
   LfGateCondition_ctor(&action_gate);
   TEST_ASSERT_EQUAL(LF_OK, LfReaction_add_gate(&self->on_timer.super, &reaction_gate, &reaction_gate_open));
   TEST_ASSERT_EQUAL(LF_OK, LfTimer_add_gate(&self->timer.super, &timer_gate, &timer_gate_open));
-  TEST_ASSERT_EQUAL(LF_OK, LfAction_add_admission_gate(&self->action.super.super, &action_gate, &action_gate_open));
+  TEST_ASSERT_EQUAL(LF_OK, LfAction_add_gate(&self->action.super.super, &action_gate, &action_gate_open));
 }
 
 LF_ENTRY_POINT(Ext, 32, 32, FOREVER, false, true);
@@ -138,6 +151,8 @@ void setUp(void) {
   hooks = (TestHooks){0};
   hooks_at_shutdown = (TestHooks){0};
   at_startup = NULL;
+  at_timer = NULL;
+  timer_period = NEVER;
   late = false;
   reaction_gate_open = timer_gate_open = action_gate_open = true;
   timer_runs = action_runs = deadline_misses = entry_runs = 0;
@@ -273,6 +288,39 @@ static void test_taken_events_are_restored_or_discarded(void) {
   TEST_ASSERT_EQUAL(MSEC(20), timer_time);
 }
 
+static void rearm_after_twenty(void* self) {
+  Ext* ext = self;
+  if (timer_runs == 1) {
+    TEST_ASSERT_EQUAL(LF_OK, LfTimerControl_arm(&ext->timer.super, MSEC(20)));
+  }
+}
+
+/* Arming a periodic timer at a tag where it fired replaces its next periodic event. */
+static void test_arm_at_firing_tag_replaces_the_periodic_event(void) {
+  timer_period = MSEC(5);
+  at_timer = rearm_after_twenty;
+  lf_start();
+  TEST_ASSERT_EQUAL(3, timer_runs);
+  TEST_ASSERT_EQUAL(MSEC(5), timer_times[0]);
+  TEST_ASSERT_EQUAL(MSEC(25), timer_times[1]); // Not 10 ms: the periodic event was replaced.
+  TEST_ASSERT_EQUAL(MSEC(30), timer_times[2]); // The period resumes from the armed event.
+}
+
+static void suspend_once(void* self) {
+  Ext* ext = self;
+  interval_t remaining = 0;
+  TEST_ASSERT_EQUAL(LF_OK, LfTimerControl_suspend(&ext->timer.super, &remaining));
+  TEST_ASSERT_EQUAL(MSEC(5), remaining);
+}
+
+/* Suspending a periodic timer at a tag where it fired suspends its next periodic event. */
+static void test_suspend_at_firing_tag_stops_the_periodic_timer(void) {
+  timer_period = MSEC(5);
+  at_timer = suspend_once;
+  lf_start();
+  TEST_ASSERT_EQUAL(1, timer_runs);
+}
+
 static void schedule_five(void* self) {
   Ext* ext = self;
   for (int i = 1; i <= 5; i++) {
@@ -310,6 +358,8 @@ int main(void) {
   RUN_TEST(test_closed_action_gate_drops_events);
   RUN_TEST(test_gate_is_open_when_all_conditions_are_true);
   RUN_TEST(test_taken_events_are_restored_or_discarded);
+  RUN_TEST(test_arm_at_firing_tag_replaces_the_periodic_event);
+  RUN_TEST(test_suspend_at_firing_tag_stops_the_periodic_timer);
   RUN_TEST(test_schedule_outcomes_are_reported);
   RUN_TEST(test_deadline_violation_is_reported);
   return UNITY_END();

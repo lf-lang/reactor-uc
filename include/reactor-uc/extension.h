@@ -41,9 +41,9 @@ struct LfGate {
 };
 
 /** Initialize a new gate. */
-void LfGate_ctor(LfGate* self);
+static inline void LfGate_ctor(LfGate* self) { self->_head = NULL; }
 /** Initialize a new gate condition. */
-void LfGateCondition_ctor(LfGateCondition* self);
+static inline void LfGateCondition_ctor(LfGateCondition* self) { *self = (LfGateCondition){0}; }
 /** Add a new condition to the gate. Re-adding the same condition is idempotent. */
 lf_ret_t LfGate_add(LfGate* self, LfGateCondition* condition, const bool* value);
 /** True when @p value is attached to @p self. */
@@ -85,7 +85,7 @@ lf_ret_t LfReaction_add_gate(Reaction* reaction, LfGateCondition* condition, con
 /** Add a gate to a timer, preventing it from being armed when the gate is closed. */
 lf_ret_t LfTimer_add_gate(Timer* timer, LfGateCondition* condition, const bool* value);
 /** Add a gate to an action, preventing it from being scheduled when the gate is closed. */
-lf_ret_t LfAction_add_admission_gate(Action* action, LfGateCondition* condition, const bool* value);
+lf_ret_t LfAction_add_gate(Action* action, LfGateCondition* condition, const bool* value);
 
 /* Event control of actions, timers and delayed connections. The runtime does not track
  * which extension controls a trigger. At most one extension may control a trigger's
@@ -101,7 +101,9 @@ size_t LfEventControl_bound(const Trigger* trigger);
  * discarded. */
 lf_ret_t LfEventControl_take(Trigger* trigger, Event* out, size_t capacity, size_t* count);
 /** Re-insert retained events shifted by @p shift. Tags no longer after the current tag
- * move to the next microstep, while events beyond the stop tag are dropped and released. */
+ * move to the next microstep, while events beyond the stop tag are dropped and released.
+ * Any other event the scheduler refuses is also released, and the first such error is
+ * returned after every event has been processed. */
 lf_ret_t LfEventControl_restore(Trigger* trigger, const Event* events, size_t count, interval_t shift);
 /** Release retained events without delivering them. */
 lf_ret_t LfEventControl_discard(Trigger* trigger, const Event* events, size_t count);
@@ -109,10 +111,13 @@ lf_ret_t LfEventControl_discard(Trigger* trigger, const Event* events, size_t co
 lf_ret_t LfEventControl_purge(Trigger* trigger, size_t* count);
 
 /** Remove the timer's pending event and report its remaining delay from the current
- * tag. With nothing pending, @p remaining is NEVER and LF_EVENT_NOT_FOUND is returned. */
+ * tag. At a tag where a periodic timer fired, this suspends the event the timer would
+ * schedule one period later. With nothing pending, @p remaining is NEVER and
+ * LF_EVENT_NOT_FOUND is returned. */
 lf_ret_t LfTimerControl_suspend(Timer* timer, interval_t* remaining);
 /** Schedule the timer's next event @p delay after the current tag, replacing any pending
- * one. If @p delay is less than or equal to zero, the event is scheduled for the next microstep. */
+ * one, including the periodic event of a timer that fired at the current tag. If @p delay
+ * is less than or equal to zero, the event is scheduled for the next microstep. */
 lf_ret_t LfTimerControl_arm(Timer* timer, interval_t delay);
 
 /** Enqueue a reaction at the current tag. */

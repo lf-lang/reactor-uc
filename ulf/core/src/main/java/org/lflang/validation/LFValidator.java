@@ -259,10 +259,12 @@ public class LFValidator extends BaseLFValidator {
         }
       }
       for (Connection other : ASTUtils.allConnections(reactor)) {
-        if (other == connection) {
-          continue;
-        }
+        // A connection may also repeat a destination within its own right side
+        // (`a.out, b.out -> c.in, c.in`), so only skip the reference itself.
         for (VarRef otherRightPort : other.getRightPorts()) {
+          if (otherRightPort == rightPort) {
+            continue;
+          }
           if (refersToSamePort(rightPort, otherRightPort)
               && !UcDependencyAnalysis.areModeExclusive(connection, other)) {
             error(
