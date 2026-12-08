@@ -37,15 +37,17 @@ typedef struct {
 } ClockServo;
 
 /**
- * The four timestamps of a round. T1 and T4 are read from the master's clock. T2 and T3 are read from the
- * hardware clock of this node, not from its synchronized clock, so that the measurements of several rounds
- * can be compared while the synchronized clock is being corrected (see clock_sync_filter.h).
+ * The four timestamps of a round, all in hardware time: T1 and T4 of the master's hardware clock, T2 and T3
+ * of this node's. Hardware clocks are never corrected, so the measurements of several rounds can be compared
+ * while the synchronized clock of this node, and that of a master which is not the grandmaster, are being
+ * corrected (see clock_sync_filter.h). A master sends its synchronized time together with what its
+ * synchronized clock adds to its hardware clock; T1 and T4 are the difference of the two.
  */
 typedef struct {
-  instant_t t1; // Master's time when it sent the sync message.
+  instant_t t1; // Master's hardware time when it sent the sync message.
   instant_t t2; // Hardware time when the slave received the sync message.
   instant_t t3; // Hardware time when the slave sent the follow-up message.
-  instant_t t4; // Master's time when it received the follow-up message.
+  instant_t t4; // Master's hardware time when it received the follow-up message.
 } ClockSyncTimestamps;
 
 struct ClockSynchronization {
@@ -60,7 +62,9 @@ struct ClockSynchronization {
   int sequence_number;           // The sequence number of the last sent sync request message (if slave).
   interval_t period;             // The period between sync request messages are sent to the neighbor master.
   ClockSyncTimestamps timestamps; // The timestamps of the round in progress.
-  ClockSyncFilter filter;         // The bounds of the last rounds, from which the correction is estimated.
+  ClockSyncFilter filter;         // The bounds of the last rounds: this node's hardware clock against the master's.
+  interval_t master_correction;   // What the master's synchronized clock adds to its hardware clock, as last reported.
+  bool master_synchronized;       // Whether the master's own clock has been set, as last reported.
   ClockServo servo;               // The PID controller
   void (*handle_message_callback)(ClockSynchronization* self, const ClockSyncMessage* msg, size_t bundle_idx);
 };

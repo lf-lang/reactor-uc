@@ -57,6 +57,9 @@ static void setup(interval_t offset) {
   clock_sync.servo.Ki = CLOCK_SYNC_DEFAULT_KI;
   clock_sync.servo.clamp = CLOCK_SYNC_DEFAULT_MAX_ADJ;
   ClockSyncFilter_ctor(&clock_sync.filter);
+  // The master is a grandmaster: its synchronized clock is its hardware clock.
+  clock_sync.master_synchronized = true;
+  clock_sync.master_correction = 0;
 
   hw_time = SEC(10);
   clock_steps = 0;

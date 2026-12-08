@@ -12,11 +12,13 @@
 
 void ClockSynchronization_add_round(ClockSynchronization* self) {
   ClockSyncTimestamps* timestamps = &self->timestamps;
-  // No delay is negative, so the message to this node bounds the correction of the hardware clock from
-  // below and the message to the master bounds it from above. See clock_sync_filter.h.
+  // No delay is negative, so the message to this node bounds from below what has to be added to this node's
+  // hardware clock to get the master's hardware clock, and the message to the master bounds it from above.
+  // See clock_sync_filter.h.
   interval_t lower = timestamps->t1 - timestamps->t2;
   interval_t upper = timestamps->t4 - timestamps->t3;
-  LF_DEBUG(CLOCK_SYNC, "Round complete. T1=" PRINTF_TIME " T2hw=" PRINTF_TIME " T3hw=" PRINTF_TIME " T4=" PRINTF_TIME,
+  LF_DEBUG(CLOCK_SYNC,
+           "Round complete. T1hw=" PRINTF_TIME " T2hw=" PRINTF_TIME " T3hw=" PRINTF_TIME " T4hw=" PRINTF_TIME,
            timestamps->t1, timestamps->t2, timestamps->t3, timestamps->t4);
   LF_DEBUG(CLOCK_SYNC, "RTT: " PRINTF_TIME " lower: " PRINTF_TIME " upper: " PRINTF_TIME, upper - lower, lower, upper);
 
@@ -29,7 +31,7 @@ void ClockSynchronization_add_round(ClockSynchronization* self) {
   }
 
   if (ClockSyncFilter_add(&self->filter, lower, upper)) {
-    LF_WARN(CLOCK_SYNC, "Sync round contradicts the earlier ones, the master's clock has changed. Starting again");
+    LF_WARN(CLOCK_SYNC, "Sync round contradicts the earlier ones, a hardware clock has changed. Starting again");
   }
 }
 
@@ -53,15 +55,21 @@ void ClockSynchronization_correct_clock(ClockSynchronization* self) {
   interval_t target;
   interval_t width;
 
-  if (!ClockSyncFilter_estimate(&self->filter, &target, &width)) {
-    // Nothing to steer by: the first window is not full yet, or the window has just been started again.
-    // Before the initial synchronization the clock is left alone. After it, take the proportional part
-    // out of the rate, so that the clock does not keep running after an error that is not measured anymore.
+  if (!self->master_synchronized || !ClockSyncFilter_estimate(&self->filter, &target, &width)) {
+    // Nothing to steer by: the first window is not full yet, the window has just been started again, or the
+    // master's own clock is not set. Before the initial synchronization the clock is left alone. After it,
+    // take the proportional part out of the rate, so that the clock does not keep running after an error
+    // that is not measured anymore.
     if (self->has_initial_sync) {
       env_fed->clock.adjust_time(&env_fed->clock, ClockSynchronization_servo_output(self, false, 0));
     }
     return;
   }
+
+  // The filter relates the two hardware clocks. The master's synchronized clock is its hardware clock plus
+  // the correction it reports, which is 0 for a grandmaster. So a master that steps or slews its clock does
+  // not invalidate the window; this node follows it through the reported correction.
+  target += self->master_correction;
 
   // What the synchronized clock adds to the hardware clock now, against what it should add.
   instant_t hw_now = self->env->platform->get_physical_time(self->env->platform);
@@ -200,6 +208,11 @@ static void ClockSynchronization_update_neighbor_priority(ClockSynchronization* 
         gm_index = i;
       }
     }
+    if (gm_index != self->master_neighbor_index) {
+      // The window relates our hardware clock to that of the master we had. It says nothing about another.
+      ClockSyncFilter_ctor(&self->filter);
+      self->master_synchronized = false;
+    }
     self->master_neighbor_index = gm_index;
     self->my_priority = my_priority;
   }
@@ -292,8 +305,11 @@ static void ClockSynchronization_handle_delay_request(ClockSynchronization* self
   NetworkChannel* chan = bundle->net_channel;
   bundle->send_msg.which_message = FederateMessage_clock_sync_msg_tag;
   bundle->send_msg.message.clock_sync_msg.which_message = ClockSyncMessage_delay_response_tag;
-  bundle->send_msg.message.clock_sync_msg.message.sync_response.time = event->super.tag.time;
-  bundle->send_msg.message.clock_sync_msg.message.sync_response.sequence_number =
+  // The tag is our synchronized time at the arrival of the request, hw_time our hardware time then.
+  bundle->send_msg.message.clock_sync_msg.message.delay_response.time = event->super.tag.time;
+  bundle->send_msg.message.clock_sync_msg.message.delay_response.correction = event->super.tag.time - payload->hw_time;
+  bundle->send_msg.message.clock_sync_msg.message.delay_response.synchronized = self->has_initial_sync;
+  bundle->send_msg.message.clock_sync_msg.message.delay_response.sequence_number =
       payload->msg.message.delay_request.sequence_number;
   ret = chan->send_blocking(chan, &bundle->send_msg);
   if (ret != LF_OK) {
@@ -316,8 +332,10 @@ static void ClockSynchronization_handle_sync_response(ClockSynchronization* self
     return;
   }
 
-  self->timestamps.t1 = msg->time;
+  self->timestamps.t1 = msg->time - msg->correction;
   self->timestamps.t2 = payload->hw_time;
+  self->master_correction = msg->correction;
+  self->master_synchronized = msg->synchronized;
 
   FederatedConnectionBundle* bundle = env_fed->net_bundles[src_neighbor];
   NetworkChannel* chan = bundle->net_channel;
@@ -340,7 +358,9 @@ static void ClockSynchronization_handle_delay_response(ClockSynchronization* sel
     LF_WARN(CLOCK_SYNC, "Received out-of-order sync response %d, dropping", msg->sequence_number);
     return;
   }
-  self->timestamps.t4 = msg->time;
+  self->timestamps.t4 = msg->time - msg->correction;
+  self->master_correction = msg->correction;
+  self->master_synchronized = msg->synchronized;
   ClockSynchronization_add_round(self);
 }
 
@@ -391,7 +411,12 @@ static void ClockSynchronization_handle_request_sync(ClockSynchronization* self,
     NetworkChannel* chan = bundle->net_channel;
     bundle->send_msg.which_message = FederateMessage_clock_sync_msg_tag;
     bundle->send_msg.message.clock_sync_msg.which_message = ClockSyncMessage_sync_response_tag;
-    bundle->send_msg.message.clock_sync_msg.message.sync_response.time = self->env->get_physical_time(self->env);
+    // Our synchronized time, and what part of it is correction: the slave works with our hardware time.
+    instant_t time = self->env->get_physical_time(self->env);
+    bundle->send_msg.message.clock_sync_msg.message.sync_response.time = time;
+    bundle->send_msg.message.clock_sync_msg.message.sync_response.correction =
+        time - env_fed->clock.to_hw_time(&env_fed->clock, time);
+    bundle->send_msg.message.clock_sync_msg.message.sync_response.synchronized = self->has_initial_sync;
     bundle->send_msg.message.clock_sync_msg.message.sync_response.sequence_number =
         payload->msg.message.request_sync.sequence_number;
     ret = chan->send_blocking(chan, &bundle->send_msg);
@@ -448,6 +473,8 @@ void ClockSynchronization_ctor(ClockSynchronization* self, Environment* env, Nei
   // A grandmaster has nothing to synchronize to. Every other node has to fill a window of rounds first.
   self->has_initial_sync = is_grandmaster;
   ClockSyncFilter_ctor(&self->filter);
+  self->master_correction = 0;
+  self->master_synchronized = false;
   if (is_grandmaster) {
     self->my_priority = GRANDMASTER_PRIORITY;
   } else {
