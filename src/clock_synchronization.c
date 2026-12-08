@@ -10,54 +10,106 @@
 #define NEIGHBOR_INDEX_UNKNOWN -2
 #define NUM_RESERVED_EVENTS 2 // There is 1 periodic event, but it is rescheduled before it is freed so we need 2.
 
-static void ClockSynchronization_correct_clock(ClockSynchronization* self, ClockSyncTimestamps* timestamps) {
-  LF_DEBUG(CLOCK_SYNC, "Correcting clock. T1=" PRINTF_TIME " T2=" PRINTF_TIME " T3=" PRINTF_TIME " T4=" PRINTF_TIME,
+void ClockSynchronization_add_round(ClockSynchronization* self) {
+  ClockSyncTimestamps* timestamps = &self->timestamps;
+  // No delay is negative, so the message to this node bounds the correction of the hardware clock from
+  // below and the message to the master bounds it from above. See clock_sync_filter.h.
+  interval_t lower = timestamps->t1 - timestamps->t2;
+  interval_t upper = timestamps->t4 - timestamps->t3;
+  LF_DEBUG(CLOCK_SYNC, "Round complete. T1=" PRINTF_TIME " T2hw=" PRINTF_TIME " T3hw=" PRINTF_TIME " T4=" PRINTF_TIME,
            timestamps->t1, timestamps->t2, timestamps->t3, timestamps->t4);
-  interval_t rtt = (timestamps->t4 - timestamps->t1) - (timestamps->t3 - timestamps->t2);
-  // A negative round-trip time is physically impossible. It indicates message reordering,
-  // a clock step on the peer in the middle of the round, or a corrupted timestamp. Discard
-  // the round instead of feeding a bogus sample into the servo.
-  if (rtt < 0) {
-    LF_WARN(CLOCK_SYNC, "Discarding sync round with negative RTT " PRINTF_TIME, rtt);
+  LF_DEBUG(CLOCK_SYNC, "RTT: " PRINTF_TIME " lower: " PRINTF_TIME " upper: " PRINTF_TIME, upper - lower, lower, upper);
+
+  // The two bounds are a round-trip time apart. A negative round-trip time is physically impossible. It
+  // indicates message reordering, a clock step on the peer in the middle of the round, or a corrupted
+  // timestamp. Discard the round.
+  if (upper < lower) {
+    LF_WARN(CLOCK_SYNC, "Discarding sync round with negative RTT " PRINTF_TIME, upper - lower);
     return;
   }
-  interval_t owd = rtt / 2;
-  interval_t clock_offset = owd - (timestamps->t2 - timestamps->t1);
-  FederatedEnvironment* env_fed = (FederatedEnvironment*)self->env;
-  LF_DEBUG(CLOCK_SYNC, "RTT: " PRINTF_TIME " OWD: " PRINTF_TIME " offset: " PRINTF_TIME, rtt, owd, clock_offset);
 
-  // Step the clock (forwards or backwards) whenever the offset is too large to slew away
-  // in reasonable time. This is deliberately not restricted to the first round: a master
-  // that steps its own clock, or a link that returns after an outage, produces a large
-  // offset later on too, and slewing that at the servo's clamped rate takes minutes.
-  interval_t clock_offset_abs = clock_offset > 0 ? clock_offset : -clock_offset;
-  if (clock_offset_abs > CLOCK_SYNC_INITAL_STEP_THRESHOLD) {
-    LF_INFO(CLOCK_SYNC,
-            "Clock offset to grand master is " PRINTF_TIME " which is greater than the step threshold. Stepping clock",
-            clock_offset);
+  if (ClockSyncFilter_add(&self->filter, lower, upper)) {
+    LF_WARN(CLOCK_SYNC, "Sync round contradicts the earlier ones, the master's clock has changed. Starting again");
+  }
+}
+
+/** The rate for the clock, in ppb, from the servo's state. The proportional part is left out without an error. */
+static interval_t ClockSynchronization_servo_output(ClockSynchronization* self, bool has_error, interval_t error) {
+  float correction_float = self->servo.Ki * self->servo.accumulated_error;
+  if (has_error) {
+    correction_float += self->servo.Kp * error;
+  }
+  interval_t correction = (interval_t)correction_float;
+  if (correction > self->servo.clamp) {
+    correction = self->servo.clamp;
+  } else if (correction < -self->servo.clamp) {
+    correction = -self->servo.clamp;
+  }
+  return correction;
+}
+
+void ClockSynchronization_correct_clock(ClockSynchronization* self) {
+  FederatedEnvironment* env_fed = (FederatedEnvironment*)self->env;
+  interval_t target;
+  interval_t width;
+
+  if (!ClockSyncFilter_estimate(&self->filter, &target, &width)) {
+    // Nothing to steer by: the first window is not full yet, or the window has just been started again.
+    // Before the initial synchronization the clock is left alone. After it, take the proportional part
+    // out of the rate, so that the clock does not keep running after an error that is not measured anymore.
+    if (self->has_initial_sync) {
+      env_fed->clock.adjust_time(&env_fed->clock, ClockSynchronization_servo_output(self, false, 0));
+    }
+    return;
+  }
+
+  // What the synchronized clock adds to the hardware clock now, against what it should add.
+  instant_t hw_now = self->env->platform->get_physical_time(self->env->platform);
+  interval_t current = env_fed->clock.get_time(&env_fed->clock) - hw_now;
+  interval_t error = target - current;
+  interval_t error_abs = error > 0 ? error : -error;
+  LF_DEBUG(CLOCK_SYNC, "Estimate: " PRINTF_TIME " width: " PRINTF_TIME " clock: " PRINTF_TIME " error: " PRINTF_TIME,
+           target, width, current, error);
+
+  // Step the clock when it is set for the first time, and later whenever the error is too large to slew
+  // away in reasonable time. The error is that of a full window of rounds, so a single round with a long
+  // delay cannot cause a step; a master that has stepped its own clock can, once the window has filled
+  // again with rounds measured after that.
+  if (!self->has_initial_sync || error_abs > CLOCK_SYNC_INITAL_STEP_THRESHOLD) {
+    if (self->has_initial_sync) {
+      LF_INFO(CLOCK_SYNC,
+              "Clock offset to grand master is " PRINTF_TIME
+              " which is greater than the step threshold. Stepping clock",
+              error);
+    } else {
+      LF_INFO(CLOCK_SYNC, "Initial synchronization. Stepping clock by " PRINTF_TIME ", bounds " PRINTF_TIME " apart",
+              error, width);
+    }
 
     // Step the clock in a single locked operation, and only report the step to the rest
     // of the runtime if it actually happened.
-    lf_ret_t step_ret = env_fed->clock.step_time(&env_fed->clock, clock_offset);
+    lf_ret_t step_ret = env_fed->clock.step_time(&env_fed->clock, error);
     if (step_ret != LF_OK) {
-      LF_WARN(CLOCK_SYNC, "Failed to step clock by " PRINTF_TIME ". Retrying on the next sync round", clock_offset);
+      LF_WARN(CLOCK_SYNC, "Failed to step clock by " PRINTF_TIME ". Retrying in the next period", error);
       return;
     }
+    // A step leaves the rate of the clock as it was. Without this the clock runs away from the value it
+    // has just been set to, at the rate that was meant to remove the error before the step.
+    env_fed->clock.adjust_time(&env_fed->clock, 0);
     self->has_initial_sync = true;
     self->servo.accumulated_error = 0;
     self->servo.last_error = 0;
     // Also inform the scheduler that we have stepped the clock so it can adjust timestamps
     // of pending events.
-    self->env->scheduler->step_clock(self->env->scheduler, clock_offset);
+    self->env->scheduler->step_clock(self->env->scheduler, error);
     self->env->platform->notify(self->env->platform);
     return;
   }
-  self->has_initial_sync = true;
 
   // Record last error. Currently unused, but can be used to implement the derivative part of a PID
-  self->servo.last_error = clock_offset;
+  self->servo.last_error = error;
   // Integrate the error, used for the integral part of the PID.
-  self->servo.accumulated_error += clock_offset;
+  self->servo.accumulated_error += error;
   // Anti-windup: bound the integrator itself, not just the controller output. Without
   // this the accumulated error keeps growing while the correction is saturated, so the
   // servo stays saturated long after the error is gone (and can eventually overflow).
@@ -66,17 +118,7 @@ static void ClockSynchronization_correct_clock(ClockSynchronization* self, Clock
   } else if (self->servo.accumulated_error < -self->servo.clamp) {
     self->servo.accumulated_error = -self->servo.clamp;
   }
-  // Compute correction as a PID controller.
-  float correction_float = self->servo.Kp * clock_offset + self->servo.Ki * self->servo.accumulated_error;
-  // Convert to integer.
-  interval_t correction = (interval_t)correction_float;
-
-  // Clamp the correction
-  if (correction > self->servo.clamp) {
-    correction = self->servo.clamp;
-  } else if (correction < -self->servo.clamp) {
-    correction = -self->servo.clamp;
-  }
+  interval_t correction = ClockSynchronization_servo_output(self, true, error);
 
   LF_DEBUG(CLOCK_SYNC, "Accumulated error: " PRINTF_TIME " Correction: " PRINTF_TIME, self->servo.accumulated_error,
            correction);
@@ -124,6 +166,7 @@ static void ClockSynchronization_schedule_system_event(ClockSynchronization* sel
     return;
   }
   payload->neighbor_index = NEIGHBOR_INDEX_SELF; // Means that we are the source of the message.
+  payload->hw_time = 0;
   payload->msg.which_message = message_type;
   tag_t tag = {.time = time, .microstep = 0};
   SystemEvent event = SYSTEM_EVENT_INIT(tag, &self->super, payload);
@@ -173,6 +216,7 @@ static void ClockSynchronization_handle_message_callback(ClockSynchronization* s
 
   if (ret == LF_OK) {
     payload->neighbor_index = bundle_idx;
+    payload->hw_time = self->env->platform->get_physical_time(self->env->platform);
     memcpy(&payload->msg, msg, sizeof(ClockSyncMessage));
 
     SystemEvent event = SYSTEM_EVENT_INIT(tag, &self->super, payload);
@@ -273,14 +317,14 @@ static void ClockSynchronization_handle_sync_response(ClockSynchronization* self
   }
 
   self->timestamps.t1 = msg->time;
-  self->timestamps.t2 = event->super.tag.time;
+  self->timestamps.t2 = payload->hw_time;
 
   FederatedConnectionBundle* bundle = env_fed->net_bundles[src_neighbor];
   NetworkChannel* chan = bundle->net_channel;
   bundle->send_msg.which_message = FederateMessage_clock_sync_msg_tag;
   bundle->send_msg.message.clock_sync_msg.which_message = ClockSyncMessage_delay_request_tag;
   bundle->send_msg.message.clock_sync_msg.message.delay_request.sequence_number = self->sequence_number;
-  self->timestamps.t3 = self->env->get_physical_time(self->env);
+  self->timestamps.t3 = self->env->platform->get_physical_time(self->env->platform);
   ret = chan->send_blocking(chan, &bundle->send_msg);
   if (ret != LF_OK) {
     LF_WARN(CLOCK_SYNC, "Failed to send DelayRequest to neighbor %d. Updating priorities", src_neighbor);
@@ -288,7 +332,7 @@ static void ClockSynchronization_handle_sync_response(ClockSynchronization* self
   }
 }
 
-/** Handle a DelayResponse from a master. This completes a sync round and we can run the PI controller. */
+/** Handle a DelayResponse from a master. This completes a sync round, which goes into the filter. */
 static void ClockSynchronization_handle_delay_response(ClockSynchronization* self, SystemEvent* event) {
   DelayResponse* msg = &((ClockSyncEvent*)event->super.payload)->msg.message.delay_response;
   LF_DEBUG(CLOCK_SYNC, "Handling delay response");
@@ -297,7 +341,7 @@ static void ClockSynchronization_handle_delay_response(ClockSynchronization* sel
     return;
   }
   self->timestamps.t4 = msg->time;
-  ClockSynchronization_correct_clock(self, &self->timestamps);
+  ClockSynchronization_add_round(self);
 }
 
 /** Handle a SyncRequest message from a slave. Repond with SyncResponse which contains the time of its transmission. */
@@ -307,6 +351,9 @@ static void ClockSynchronization_handle_request_sync(ClockSynchronization* self,
   lf_ret_t ret;
   int src_neighbor = payload->neighbor_index;
   if (src_neighbor == NEIGHBOR_INDEX_SELF) {
+    // The start of a period: steer the clock by what the rounds so far have measured.
+    ClockSynchronization_correct_clock(self);
+
     if (self->master_neighbor_index >= 0) {
       LF_DEBUG(CLOCK_SYNC, "Sending out ReguestSync to master neighbor %d", self->master_neighbor_index);
       FederatedConnectionBundle* bundle = env_fed->net_bundles[self->master_neighbor_index];
@@ -398,8 +445,9 @@ void ClockSynchronization_ctor(ClockSynchronization* self, Environment* env, Nei
   self->is_grandmaster = is_grandmaster;
   self->master_neighbor_index = -1;
   self->sequence_number = -1;
-  // Initialize explicitly
-  self->has_initial_sync = false;
+  // A grandmaster has nothing to synchronize to. Every other node has to fill a window of rounds first.
+  self->has_initial_sync = is_grandmaster;
+  ClockSyncFilter_ctor(&self->filter);
   if (is_grandmaster) {
     self->my_priority = GRANDMASTER_PRIORITY;
   } else {
