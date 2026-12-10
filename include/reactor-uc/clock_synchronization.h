@@ -7,10 +7,27 @@
 #include "proto/message.pb.h"
 
 #define CLOCK_SYNC_DEFAULT_PERIOD SEC(1)
+// Servo gains for a sync period of 1 s (linuxptp's defaults). ClockSynchronization_ctor scales them down for longer
+// periods.
 #define CLOCK_SYNC_DEFAULT_KP 0.7            // Default value from linuxptp
 #define CLOCK_SYNC_DEFAULT_KI 0.3            // Default value from linuxptp
 #define CLOCK_SYNC_DEFAULT_MAX_ADJ 200000000 // This is the default max-ppb value for linuxptp
 #define CLOCK_SYNC_INITAL_STEP_THRESHOLD MSEC(100)
+
+// Outlier rejection (only after the first sync round). The offset estimate assumes equal delays in both directions;
+// only the part of the RTT above the minimal RTT can be asymmetric, so it bounds the error of a round.
+// A round is used only if rtt <= max(K * min_rtt, min_rtt + 2 * J), with min_rtt the smallest RTT of the previous
+// WINDOW rounds (discarded rounds included, so the minimum follows a lasting change of the network delay).
+// K scales with the latency of the link; J is a floor for very fast links whose timing jitter exceeds (K - 1) * min_rtt.
+#ifndef CLOCK_SYNC_RTT_FILTER_K
+#define CLOCK_SYNC_RTT_FILTER_K 3
+#endif
+#ifndef CLOCK_SYNC_RTT_FILTER_J
+#define CLOCK_SYNC_RTT_FILTER_J MSEC(1)
+#endif
+#ifndef CLOCK_SYNC_RTT_WINDOW
+#define CLOCK_SYNC_RTT_WINDOW 8
+#endif
 
 typedef struct ClockSynchronization ClockSynchronization;
 typedef struct Environment Environment;
@@ -27,8 +44,8 @@ typedef struct {
 
 /** Parameters and state needed by the clock servo. */
 typedef struct {
-  float Kp;                     // Kp of the PID controller
-  float Ki;                     // Ki of the PID controller.
+  float Kp;                     // Kp of the PID controller, scaled to the sync period.
+  float Ki;                     // Ki of the PID controller, scaled to the sync period.
   interval_t accumulated_error; // The accumulated error (multiplied by Ki)
   interval_t last_error;        // The error from the last iteration (used to calculate the derivative)
   interval_t clamp;             // The maximum adjustment that the servo can make in one iteration.
@@ -55,6 +72,9 @@ struct ClockSynchronization {
   interval_t period;              // The period between sync request messages are sent to the neighbor master.
   ClockSyncTimestamps timestamps; // The timestamps used to compute clock offset.
   ClockServo servo;               // The PID controller
+  interval_t rtt_window[CLOCK_SYNC_RTT_WINDOW]; // The RTTs of the last rounds (ring buffer), see CLOCK_SYNC_RTT_WINDOW.
+  size_t rtt_count;                             // Number of RTTs in rtt_window (at most CLOCK_SYNC_RTT_WINDOW).
+  size_t rtt_next;                              // Index in rtt_window where the next RTT is stored.
   void (*handle_message_callback)(ClockSynchronization* self, const ClockSyncMessage* msg, size_t bundle_idx);
 };
 
