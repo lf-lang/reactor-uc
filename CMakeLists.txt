@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.12)
 project(reactor-uc LANGUAGES C)
 
 # Command line options for the build
