@@ -13,11 +13,12 @@ struct Timer {
   interval_t period;
   TriggerEffects effects;
   TriggerObservers observers;
+#if LF_RUNTIME_EXTENSIONS
   LfGate gate; // Extension gate checked when the timer is armed for the first time. If the gate is closed, the timer
                // will not be armed.
-  // Set when event control arms or suspends the timer at a tag where it fired. Cleanup at the end of that tag
-  // then skips the periodic rearm, which would otherwise override the extension's decision.
+  // Event control sets this when it takes over scheduling the next periodic event.
   bool skip_periodic_rearm;
+#endif
 } __attribute__((aligned(MEM_ALIGNMENT)));
 
 void Timer_ctor(Timer* self, Reactor* parent, instant_t offset, interval_t period, Reaction** effects,

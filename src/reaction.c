@@ -151,7 +151,7 @@ void Reaction_ctor(Reaction* self, Reactor* parent, void (*body)(Reaction* self)
   self->deadline = deadline;
   self->stp_violation_handler = stp_violation_handler;
   self->exclusion_group = 0;
-  LfGate_ctor(&self->gate);
+  LF_GATE_INIT(self);
 }
 
 void Reaction_set_exclusion_group(Reaction* self, uint8_t group) { self->exclusion_group = group; }

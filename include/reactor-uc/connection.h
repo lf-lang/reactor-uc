@@ -46,16 +46,15 @@ struct DelayedConnection {
   void* staged_payload_ptr;
   tag_t intended_tag;
   bool has_staged_value;     // Track staging separately from payload pointer (needed for void ports)
-  size_t max_pending_events; // The maximum number of events in flight on this connection.
+  size_t max_pending_events; // The maximum number of events in flight on this connection, including void events.
   size_t events_scheduled;   // Events staged or scheduled and not yet delivered or released.
 };
 
 /**
  * @brief Construct a delayed connection.
  *
- * `max_pending_events`specify the maximum number of events in flight at once (0
- *  means unbounded). When the number of events in flight reaches this limit, additional
- *  events are dropped with a warning.
+ * The event bound also applies to void connections, which have no payload slots.
+ * A bound of zero means unbounded. The payload pool independently limits events with data.
  */
 void DelayedConnection_ctor(DelayedConnection* self, Reactor* parent, Port** downstreams, size_t num_downstreams,
                             interval_t delay, ConnectionType type, size_t payload_size, void* payload_buf,

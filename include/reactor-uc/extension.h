@@ -28,7 +28,11 @@ typedef struct Reaction Reaction;
 typedef struct Timer Timer;
 typedef struct Action Action;
 
-/** A gate is an AND of boolean conditions. An empty gate is open. LfGate is only checked when extensions enabled. */
+#if LF_RUNTIME_EXTENSIONS
+
+/** A gate is an AND of boolean conditions stored in a linked list of caller-owned nodes.
+ * An empty gate is open. Reactions, timers and actions carry a gate only when extensions
+ * are enabled. */
 typedef struct LfGate LfGate;
 typedef struct LfGateCondition {
   const bool* value;
@@ -49,11 +53,8 @@ lf_ret_t LfGate_add(LfGate* self, LfGateCondition* condition, const bool* value)
 /** True when @p value is attached to @p self. */
 bool LfGate_contains(const LfGate* self, const bool* value);
 
-/** True if the gate is open. Always true with extensions disabled. */
+/** True if all attached conditions are true. */
 static inline bool LfGate_is_open(const LfGate* self) {
-  if (!LF_RUNTIME_EXTENSIONS) {
-    return true;
-  }
   for (const LfGateCondition* condition = self->_head; condition != NULL; condition = condition->_next) {
     if (!*condition->value) {
       return false;
@@ -62,7 +63,9 @@ static inline bool LfGate_is_open(const LfGate* self) {
   return true;
 }
 
-#if LF_RUNTIME_EXTENSIONS
+/* Runtime call sites for the gate of a reaction, timer or action. */
+#define LF_GATE_INIT(Owner) LfGate_ctor(&(Owner)->gate)
+#define LF_GATE_IS_OPEN(Owner) LfGate_is_open(&(Owner)->gate)
 
 /** Result of one `Action_schedule` call. */
 typedef enum {
@@ -100,19 +103,23 @@ size_t LfEventControl_bound(const Trigger* trigger);
  * returned. Retained events keep consuming their trigger's event budget until restored or
  * discarded. */
 lf_ret_t LfEventControl_take(Trigger* trigger, Event* out, size_t capacity, size_t* count);
-/** Re-insert retained events shifted by @p shift. Tags no longer after the current tag
- * move to the next microstep, while events beyond the stop tag are dropped and released.
- * Any other event the scheduler refuses is also released, and the first such error is
- * returned after every event has been processed. */
-lf_ret_t LfEventControl_restore(Trigger* trigger, const Event* events, size_t count, interval_t shift);
+/** Re-insert retained events shifted by @p shift, in tag order (@p events is sorted in
+ * place). Each event is delivered strictly after the current tag and after the previously
+ * restored one: an event that can no longer be delivered at its shifted tag moves to the next
+ * microstep. A late event (its intended tag before its tag) keeps its shifted intended tag
+ * and so stays late. Events beyond the stop tag are dropped and released. Any other event the
+ * scheduler refuses is also released, and the first such error is returned after every event
+ * has been processed. An action's last_event_time is only ever raised, so a negative @p shift
+ * leaves min_spacing measured from the later, original time. */
+lf_ret_t LfEventControl_restore(Trigger* trigger, Event* events, size_t count, interval_t shift);
 /** Release retained events without delivering them. */
 lf_ret_t LfEventControl_discard(Trigger* trigger, const Event* events, size_t count);
 /** Remove and release every pending event of @p trigger. */
 lf_ret_t LfEventControl_purge(Trigger* trigger, size_t* count);
 
-/** Remove the timer's pending event and report its remaining delay from the current
- * tag. At a tag where a periodic timer fired, this suspends the event the timer would
- * schedule one period later. With nothing pending, @p remaining is NEVER and
+/** Remove the timer's pending event and report its remaining delay from the current tag.
+ * At a tag where a periodic timer fired, this is the event the timer would schedule one
+ * period later. With nothing pending, @p remaining is NEVER and
  * LF_EVENT_NOT_FOUND is returned. */
 lf_ret_t LfTimerControl_suspend(Timer* timer, interval_t* remaining);
 /** Schedule the timer's next event @p delay after the current tag, replacing any pending
@@ -144,6 +151,10 @@ lf_ret_t Environment_bind_extensions(Environment* self, void* context);
 #include LF_EXTENSION_CONFIG_HEADER
 #endif
 
+#else
+/* Without extensions there is no gate storage, and every gate is open. */
+#define LF_GATE_INIT(Owner) ((void)0)
+#define LF_GATE_IS_OPEN(Owner) ((void)(Owner), true)
 #endif /* LF_RUNTIME_EXTENSIONS */
 
 /* A hook is a function that can be overridden by an extension. If a hook is not defined,

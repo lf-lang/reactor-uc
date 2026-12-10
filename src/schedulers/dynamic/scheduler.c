@@ -318,8 +318,8 @@ void Scheduler_run(Scheduler* untyped_self) {
   bool next_event_is_system_event = false;
   LF_DEBUG(SCHED, "Scheduler running with keep_alive=%d", self->super.keep_alive);
 
-  while (self->super.keep_alive || !self->event_queue->empty(self->event_queue) ||
-         LF_EXTENSION_NEXT_TAG(env, self->current_tag).time != FOREVER || untyped_self->start_time == NEVER) {
+  while (untyped_self->start_time == NEVER || self->super.keep_alive || !self->event_queue->empty(self->event_queue) ||
+         LF_EXTENSION_NEXT_TAG(env, self->current_tag).time != FOREVER) {
     LF_DEBUG(SCHED, "Beginning scheduler loop iteration");
     if (env->poll_network_channels) {
       LF_DEBUG(SCHED, "Polling network channels");
@@ -351,31 +351,22 @@ void Scheduler_run(Scheduler* untyped_self) {
       } while (true);
     }
 
-    next_tag = self->event_queue->next_tag(self->event_queue);
-
-    // A federate decides its start time here, so we must ensure that the start time is set before proceeding.
     const tag_t start_tag = {.time = untyped_self->start_time, .microstep = 0};
+    next_tag = start_tag.time == NEVER ? FOREVER_TAG : self->event_queue->next_tag(self->event_queue);
 
-    // Check that next tag is greater than start tag. Could be violated if we are scheduling events when the start
-    // tag is decided, or receive an input in that period.
+    // Drop events received before startup.
     if (lf_tag_compare(next_tag, start_tag) < 0) {
-      LF_WARN(SCHED, "Dropping event with tag " PRINTF_TAG " because it is before start tag " PRINTF_TAG, next_tag,
-              start_tag);
-      ArbitraryEvent e;
-      self->event_queue->pop(self->event_queue, (AbstractEvent*)&e);
-      // The event is never delivered.
-      Trigger_release_event(e.event.trigger, e.event.super.payload);
+      ArbitraryEvent dropped;
+      if (EventQueue_pop_if_before(self->event_queue, start_tag, &dropped.event.super)) {
+        LF_WARN(SCHED, "Dropping event with tag " PRINTF_TAG " because it is before start tag " PRINTF_TAG,
+                dropped.event.super.tag, start_tag);
+        Trigger_release_pending_event(dropped.event.trigger, dropped.event.super.payload);
+      }
       continue;
     }
 
-    // An extension may need a tag visited even when no events are queued.
-    // No tag can be executed before the start time is decided.
-    const tag_t extension_tag = LF_EXTENSION_NEXT_TAG(env, self->current_tag);
-    if (untyped_self->start_time != NEVER && extension_tag.time != FOREVER &&
-        lf_tag_compare(extension_tag, next_tag) < 0) {
-      // Extensions can request a tag that is earlier than the next event in the queue.
-      // We must ensure that the extension tag is after the current tag and after the start tag to avoid executing
-      // events in the past.
+    const tag_t extension_tag = start_tag.time == NEVER ? FOREVER_TAG : LF_EXTENSION_NEXT_TAG(env, self->current_tag);
+    if (extension_tag.time != FOREVER && lf_tag_compare(extension_tag, next_tag) < 0) {
       validate(lf_tag_compare(extension_tag, self->current_tag) > 0);
       validate(lf_tag_compare(extension_tag, start_tag) >= 0);
       next_tag = extension_tag;
@@ -386,7 +377,7 @@ void Scheduler_run(Scheduler* untyped_self) {
       next_system_tag = self->system_event_queue->next_tag(self->system_event_queue);
     }
 
-    // Handle the one with lower tag, if they are equal, prioritize normal events.
+    // At the stop tag, handle system events before shutting down.
     const int system_order = lf_tag_compare(next_tag, next_system_tag);
     if (system_order > 0 || (system_order == 0 && lf_tag_compare(next_system_tag, self->stop_tag) == 0)) {
       next_tag = next_system_tag;
@@ -416,6 +407,10 @@ void Scheduler_run(Scheduler* untyped_self) {
       continue;
     } else if (res != LF_OK) {
       throw("Sleep failed");
+    }
+
+    if (next_tag.time == FOREVER) {
+      continue;
     }
 
     if (next_event_is_system_event) {
@@ -575,7 +570,7 @@ lf_ret_t Scheduler_add_to_reaction_queue(Scheduler* untyped_self, Reaction* reac
   DynamicScheduler* self = (DynamicScheduler*)untyped_self;
 
   // If the reaction is gated, we check if the gate is open before adding it to the reaction queue.
-  if (!LfGate_is_open(&reaction->gate)) {
+  if (!LF_GATE_IS_OPEN(reaction)) {
     LF_DEBUG(SCHED, "Not enqueuing gated %s->reaction_%d", reaction->parent->name, reaction->index);
     return LF_OK;
   }

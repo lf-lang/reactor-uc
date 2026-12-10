@@ -123,6 +123,9 @@ struct EventQueue {
  */
 void EventQueue_ctor(EventQueue* self, ArbitraryEvent* array, size_t capacity);
 
+/** @brief Pop the head if it is strictly before @p tag, checking and removing under one lock. */
+bool EventQueue_pop_if_before(EventQueue* self, tag_t tag, AbstractEvent* event);
+
 /**
  * @brief Remove every event of @p trigger, copying it into @p out.
  *

@@ -67,7 +67,7 @@ void StartupCoordinator_schedule_timers_joining(StartupCoordinator* self, Reacto
     Trigger* trigger = reactor->triggers[i];
     if (trigger->type == TRIG_TIMER) {
       Timer* timer = (Timer*)trigger;
-      if (!LfGate_is_open(&timer->gate)) {
+      if (!LF_GATE_IS_OPEN(timer)) {
         LF_DEBUG(ENV, "Gate for timer %p is closed, skipping arming", (void*)timer);
         continue;
       }

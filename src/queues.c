@@ -311,15 +311,7 @@ lf_ret_t EventQueue_purge_by_trigger(EventQueue* self, Trigger* trigger, size_t*
   return LF_OK;
 }
 
-static lf_ret_t EventQueue_pop(EventQueue* self, AbstractEvent* event) {
-  LF_DEBUG(QUEUE, "Popping event from EventQueue");
-  MUTEX_LOCK(self->mutex);
-  if (self->size == 0) {
-    LF_ERR(QUEUE, "EventQueue is empty");
-    MUTEX_UNLOCK(self->mutex);
-    return LF_EVENT_QUEUE_EMPTY;
-  }
-
+static lf_ret_t EventQueue_pop_locked(EventQueue* self, AbstractEvent* event) {
   ArbitraryEvent ret = self->array[0];
   swap(&self->array[0], &self->array[self->size - 1]);
   self->size--;
@@ -335,13 +327,35 @@ static lf_ret_t EventQueue_pop(EventQueue* self, AbstractEvent* event) {
     break;
   default:
     LF_ERR(QUEUE, "Unknown event type %d", ret.event.super.type);
-    MUTEX_UNLOCK(self->mutex);
     return LF_ERR;
   }
   memcpy(event, &ret, event_size);
 
-  MUTEX_UNLOCK(self->mutex);
   return LF_OK;
+}
+
+static lf_ret_t EventQueue_pop(EventQueue* self, AbstractEvent* event) {
+  LF_DEBUG(QUEUE, "Popping event from EventQueue");
+  MUTEX_LOCK(self->mutex);
+  if (self->size == 0) {
+    LF_ERR(QUEUE, "EventQueue is empty");
+    MUTEX_UNLOCK(self->mutex);
+    return LF_EVENT_QUEUE_EMPTY;
+  }
+  lf_ret_t ret = EventQueue_pop_locked(self, event);
+  MUTEX_UNLOCK(self->mutex);
+  return ret;
+}
+
+bool EventQueue_pop_if_before(EventQueue* self, tag_t tag, AbstractEvent* event) {
+  MUTEX_LOCK(self->mutex);
+  bool found = false;
+  if (self->size > 0 && lf_tag_compare(get_tag(&self->array[0]), tag) < 0) {
+    validate(EventQueue_pop_locked(self, event) == LF_OK);
+    found = true;
+  }
+  MUTEX_UNLOCK(self->mutex);
+  return found;
 }
 
 static bool EventQueue_empty(EventQueue* self) {
