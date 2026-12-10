@@ -40,7 +40,8 @@ static void FederatedEnvironment_start(Environment* super) {
 
 static lf_ret_t FederatedEnvironment_wait_until(Environment* super, instant_t wakeup_time) {
   FederatedEnvironment* self = (FederatedEnvironment*)super;
-  if (wakeup_time <= super->get_physical_time(super) || super->fast_mode) {
+  if (wakeup_time <= super->get_physical_time(super) ||
+      (super->fast_mode && super->scheduler->start_time != NEVER && wakeup_time != FOREVER)) {
     return LF_OK;
   }
 

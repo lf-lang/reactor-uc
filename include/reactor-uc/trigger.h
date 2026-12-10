@@ -76,4 +76,21 @@ struct Trigger {
 void Trigger_ctor(Trigger* self, TriggerType type, Reactor* parent, EventPayloadPool* payload_pool,
                   void (*prepare)(Trigger*, Event*), void (*cleanup)(Trigger*));
 
+/**
+ * @brief Exclude asynchronous scheduling of @p self: its pending-event budget and scheduling
+ * state (e.g. an action's last_event_time). Only physical actions are scheduled from an
+ * asynchronous context (Action_schedule under the action's mutex). For other triggers this
+ * is a no-op. Lock the trigger before the event queue, like Action_schedule.
+ */
+void Trigger_lock_scheduling(Trigger* self);
+void Trigger_unlock_scheduling(Trigger* self);
+
+/**
+ * @brief Free the payload of an event of @p self that will never be delivered and return its
+ * slot in the trigger's pending-event budget. The caller holds the scheduling lock.
+ */
+void Trigger_release_pending_event_locked(Trigger* self, void* payload);
+/** @brief Like Trigger_release_pending_event_locked, taking the scheduling lock itself. */
+void Trigger_release_pending_event(Trigger* self, void* payload);
+
 #endif

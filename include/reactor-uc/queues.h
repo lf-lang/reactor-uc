@@ -123,6 +123,20 @@ struct EventQueue {
  */
 void EventQueue_ctor(EventQueue* self, ArbitraryEvent* array, size_t capacity);
 
+/** @brief Pop the head if it is strictly before @p tag, checking and removing under one lock. */
+bool EventQueue_pop_if_before(EventQueue* self, tag_t tag, AbstractEvent* event);
+
+/**
+ * @brief Remove every event of @p trigger, copying it into @p out.
+ *
+ * When more than @p capacity events match, @p capacity of them are removed, the rest stay
+ * queued and LF_VALUE_BUFFER_FULL is returned.
+ */
+lf_ret_t EventQueue_take_by_trigger(EventQueue* self, Trigger* trigger, Event* out, size_t capacity, size_t* count);
+
+/** @brief Remove every and free the payload of @p trigger. */
+lf_ret_t EventQueue_purge_by_trigger(EventQueue* self, Trigger* trigger, size_t* count);
+
 struct ReactionQueue {
   lf_ret_t (*insert)(ReactionQueue* self, Reaction* reaction);
   Reaction* (*pop)(ReactionQueue* self);
