@@ -312,7 +312,6 @@ void Scheduler_run(Scheduler* untyped_self) {
 
   Environment* env = self->env;
   lf_ret_t res = LF_OK;
-  tag_t start_tag = {.time = untyped_self->start_time, .microstep = 0};
   tag_t next_tag = NEVER_TAG;
   tag_t next_system_tag = FOREVER_TAG;
   bool reached_stop_tag = false;
@@ -354,6 +353,9 @@ void Scheduler_run(Scheduler* untyped_self) {
 
     next_tag = self->event_queue->next_tag(self->event_queue);
 
+    // A federate decides its start time here, so we must ensure that the start time is set before proceeding.
+    const tag_t start_tag = {.time = untyped_self->start_time, .microstep = 0};
+
     // Check that next tag is greater than start tag. Could be violated if we are scheduling events when the start
     // tag is decided, or receive an input in that period.
     if (lf_tag_compare(next_tag, start_tag) < 0) {
@@ -361,13 +363,16 @@ void Scheduler_run(Scheduler* untyped_self) {
               start_tag);
       ArbitraryEvent e;
       self->event_queue->pop(self->event_queue, (AbstractEvent*)&e);
-      e.event.trigger->payload_pool->free(e.event.trigger->payload_pool, e.event.super.payload);
+      // The event is never delivered.
+      Trigger_release_event(e.event.trigger, e.event.super.payload);
       continue;
     }
 
     // An extension may need a tag visited even when no events are queued.
+    // No tag can be executed before the start time is decided.
     const tag_t extension_tag = LF_EXTENSION_NEXT_TAG(env, self->current_tag);
-    if (extension_tag.time != FOREVER && lf_tag_compare(extension_tag, next_tag) < 0) {
+    if (untyped_self->start_time != NEVER && extension_tag.time != FOREVER &&
+        lf_tag_compare(extension_tag, next_tag) < 0) {
       // Extensions can request a tag that is earlier than the next event in the queue.
       // We must ensure that the extension tag is after the current tag and after the start tag to avoid executing
       // events in the past.
@@ -382,7 +387,8 @@ void Scheduler_run(Scheduler* untyped_self) {
     }
 
     // Handle the one with lower tag, if they are equal, prioritize normal events.
-    if (lf_tag_compare(next_tag, next_system_tag) > 0) {
+    const int system_order = lf_tag_compare(next_tag, next_system_tag);
+    if (system_order > 0 || (system_order == 0 && lf_tag_compare(next_system_tag, self->stop_tag) == 0)) {
       next_tag = next_system_tag;
       next_event_is_system_event = true;
       LF_DEBUG(SCHED, "Next event is a system_event at " PRINTF_TAG, next_tag);
