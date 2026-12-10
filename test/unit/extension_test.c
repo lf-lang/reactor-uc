@@ -115,6 +115,13 @@ static interval_t always_late(Environment* env) {
   return MSEC(10);
 }
 
+// Deadlines are measured against physical time: without this, a loaded machine can miss
+// on_action's 1 ms deadline and make the tests flaky.
+static interval_t never_late(Environment* env) {
+  (void)env;
+  return 0;
+}
+
 LF_REACTOR_CTOR_SIGNATURE(Ext) {
   LF_REACTOR_CTOR_PREAMBLE();
   LF_REACTOR_CTOR(Ext);
@@ -133,9 +140,7 @@ LF_REACTOR_CTOR_SIGNATURE(Ext) {
   LF_ACTION_REGISTER_SOURCE(self->action, self->on_startup);
   LF_ACTION_REGISTER_EFFECT(self->action, self->on_action);
 
-  if (late) {
-    env->get_lag = always_late;
-  }
+  env->get_lag = late ? always_late : never_late;
   TEST_ASSERT_EQUAL(LF_OK, Environment_bind_extensions(env, &hooks));
   LfGateCondition_ctor(&reaction_gate);
   LfGateCondition_ctor(&timer_gate);
@@ -321,6 +326,99 @@ static void test_suspend_at_firing_tag_stops_the_periodic_timer(void) {
   TEST_ASSERT_EQUAL(1, timer_runs);
 }
 
+static void arm_then_suspend(void* self) {
+  Ext* ext = self;
+  interval_t remaining = 0;
+  TEST_ASSERT_EQUAL(LF_OK, LfTimerControl_arm(&ext->timer.super, MSEC(20)));
+  TEST_ASSERT_EQUAL(LF_OK, LfTimerControl_suspend(&ext->timer.super, &remaining));
+  TEST_ASSERT_EQUAL(MSEC(20), remaining);
+}
+
+/* Suspending right after arming, at the tag where the timer fired, removes the armed event. */
+static void test_suspend_after_arm_at_firing_tag_stops_the_timer(void) {
+  timer_period = MSEC(5);
+  at_timer = arm_then_suspend;
+  lf_start();
+  TEST_ASSERT_EQUAL(1, timer_runs);
+}
+
+static void purge_timer(void* self) {
+  Ext* ext = self;
+  size_t count = 0;
+  TEST_ASSERT_EQUAL(LF_OK, LfEventControl_purge(&ext->timer.super.super, &count));
+  TEST_ASSERT_EQUAL(1, count);
+}
+
+/* Purging a periodic timer at a tag where it fired removes its next periodic event. */
+static void test_purge_at_firing_tag_stops_the_periodic_timer(void) {
+  timer_period = MSEC(5);
+  at_timer = purge_timer;
+  lf_start();
+  TEST_ASSERT_EQUAL(1, timer_runs);
+}
+
+static Event retained[3];
+static size_t retained_count;
+
+static void schedule_three_and_take(void* self) {
+  Ext* ext = self;
+  lf_schedule(&ext->action, MSEC(1), 1);
+  lf_schedule(&ext->action, MSEC(2), 2);
+  lf_schedule(&ext->action, MSEC(3), 3);
+  TEST_ASSERT_EQUAL(LF_OK, LfEventControl_take((Trigger*)&ext->action, retained, 3, &retained_count));
+  TEST_ASSERT_EQUAL(3, retained_count);
+}
+
+static void restore_without_shift(void* self) {
+  Ext* ext = self;
+  TEST_ASSERT_EQUAL(LF_OK, LfEventControl_restore((Trigger*)&ext->action, retained, retained_count, 0));
+}
+
+/* Events restored after their tags have passed are delivered one per microstep, in tag
+ * order, so none of their values is overwritten. */
+static void test_restored_past_events_keep_their_values_and_order(void) {
+  at_startup = schedule_three_and_take;
+  at_timer = restore_without_shift; // At 5 ms, after all three tags.
+  lf_start();
+  TEST_ASSERT_EQUAL(3, action_runs);
+  for (int i = 0; i < 3; i++) {
+    TEST_ASSERT_EQUAL(i + 1, action_values[i]);
+    TEST_ASSERT_EQUAL(MSEC(5), action_times[i]);
+  }
+}
+
+static void restore_late_and_on_time(void* self) {
+  Ext* ext = self;
+  Trigger* action = (Trigger*)&ext->action;
+  Scheduler* sched = ext->super.env->scheduler;
+  const tag_t now = sched->current_tag(sched);
+  Event event;
+  size_t count = 0;
+  lf_schedule(&ext->action, MSEC(2), 7);
+  TEST_ASSERT_EQUAL(LF_OK, LfEventControl_take(action, &event, 1, &count));
+
+  // A late event keeps its shifted intended tag, even when its delivery is clamped.
+  Event late = event;
+  late.intended_tag.time -= MSEC(1);
+  TEST_ASSERT_EQUAL(LF_OK, LfEventControl_restore(action, &late, 1, -MSEC(10)));
+  TEST_ASSERT_EQUAL(LF_OK, LfEventControl_take(action, &late, 1, &count));
+  TEST_ASSERT_EQUAL(1, count);
+  TEST_ASSERT_TRUE(lf_tag_compare(late.super.tag, lf_delay_tag(now, 0)) == 0);
+  TEST_ASSERT_EQUAL(event.super.tag.time - MSEC(11), late.intended_tag.time);
+
+  // An event that was on time is delivered on time at its new tag.
+  TEST_ASSERT_EQUAL(LF_OK, LfEventControl_restore(action, &event, 1, -MSEC(10)));
+  TEST_ASSERT_EQUAL(LF_OK, LfEventControl_take(action, &event, 1, &count));
+  TEST_ASSERT_TRUE(lf_tag_compare(event.intended_tag, event.super.tag) == 0);
+  TEST_ASSERT_EQUAL(LF_OK, LfEventControl_discard(action, &event, 1));
+}
+
+static void test_restore_preserves_lateness(void) {
+  at_startup = restore_late_and_on_time;
+  lf_start();
+  TEST_ASSERT_EQUAL(0, action_runs);
+}
+
 static void schedule_five(void* self) {
   Ext* ext = self;
   for (int i = 1; i <= 5; i++) {
@@ -360,6 +458,10 @@ int main(void) {
   RUN_TEST(test_taken_events_are_restored_or_discarded);
   RUN_TEST(test_arm_at_firing_tag_replaces_the_periodic_event);
   RUN_TEST(test_suspend_at_firing_tag_stops_the_periodic_timer);
+  RUN_TEST(test_suspend_after_arm_at_firing_tag_stops_the_timer);
+  RUN_TEST(test_purge_at_firing_tag_stops_the_periodic_timer);
+  RUN_TEST(test_restored_past_events_keep_their_values_and_order);
+  RUN_TEST(test_restore_preserves_lateness);
   RUN_TEST(test_schedule_outcomes_are_reported);
   RUN_TEST(test_deadline_violation_is_reported);
   return UNITY_END();
