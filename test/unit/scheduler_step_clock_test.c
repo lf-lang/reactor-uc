@@ -100,6 +100,44 @@ void test_step_clock_on_empty_queue(void) {
   TEST_ASSERT_TRUE(system_event_queue.empty(&system_event_queue));
 }
 
+static void establish_start_time(SystemEventHandler* self, SystemEvent* event) {
+  (void)self;
+  (void)event;
+  sched.super.set_and_schedule_start_tag(&sched.super, 100);
+}
+
+// Model an idle wait returning when the startup coordinator supplies its first event.
+static lf_ret_t queue_startup_on_idle_wait(Environment* self, instant_t time) {
+  (void)self;
+  if (time == FOREVER) {
+    insert_system_event(20, 0);
+  }
+  return LF_OK;
+}
+
+static void check_event_delivered_after_start(Trigger* trigger, Event* event) {
+  (void)trigger;
+  TEST_ASSERT_EQUAL_INT64(100, sched.super.start_time);
+  TEST_ASSERT_EQUAL_INT64(110, event->super.tag.time);
+}
+
+static void test_scheduler_waits_for_system_event_before_delivering_normal_events(void) {
+  setup_scheduler();
+  env.wait_until = queue_startup_on_idle_wait;
+  handler.handle = establish_start_time;
+  Trigger trigger;
+  Trigger_ctor(&trigger, TRIG_TIMER, NULL, NULL, check_event_delivered_after_start, NULL);
+  const tag_t before_start = {.time = 10, .microstep = 0};
+  const tag_t after_start = {.time = 110, .microstep = 0};
+  Event early = EVENT_INIT(before_start, &trigger, NULL);
+  Event ready = EVENT_INIT(after_start, &trigger, NULL);
+  TEST_ASSERT_EQUAL(LF_OK, event_queue.insert(&event_queue, &early.super));
+  TEST_ASSERT_EQUAL(LF_OK, event_queue.insert(&event_queue, &ready.super));
+  sched.super.run(&sched.super);
+  TEST_ASSERT_EQUAL_INT64(100, sched.super.start_time);
+  TEST_ASSERT_TRUE(event_queue.empty(&event_queue));
+}
+
 int main(void) {
   Environment_ctor(&env, NULL, NULL, false);
   env.platform = &mock_platform;
@@ -109,5 +147,6 @@ int main(void) {
   RUN_TEST(test_step_clock_shifts_pending_events_backward);
   RUN_TEST(test_step_clock_restores_heap_order_when_tags_clamp);
   RUN_TEST(test_step_clock_on_empty_queue);
+  RUN_TEST(test_scheduler_waits_for_system_event_before_delivering_normal_events);
   return UNITY_END();
 }
