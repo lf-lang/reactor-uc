@@ -284,8 +284,9 @@ static Environment env;
 Environment* _lf_environment = &env;
 static ArbitraryEvent events[8];
 static EventQueue event_queue;
-static Reaction* reactions[8][8];
-static int level_size[8];
+// The reaction queue keeps one tail pointer per level and a bitmap of the occupied levels.
+static Reaction* reaction_level_tail[8];
+static lf_level_word_t reaction_level_occupied[LF_LEVEL_WORDS(8)];
 static ReactionQueue reaction_queue;
 static DynamicScheduler scheduler;
 
@@ -327,7 +328,7 @@ static Event deliver_through(Connection* conn, tag_t tag, tag_t intended) {
 void setUp(void) {
   memset(&main_reactor, 0, sizeof(main_reactor));
   EventQueue_ctor(&event_queue, events, 8);
-  ReactionQueue_ctor(&reaction_queue, (Reaction**)reactions, level_size, 8);
+  ReactionQueue_ctor(&reaction_queue, reaction_level_tail, reaction_level_occupied, 8);
   DynamicScheduler_ctor(&scheduler, _lf_environment, &event_queue, NULL, &reaction_queue, FOREVER, false);
   Environment_ctor(&env, (Reactor*)&main_reactor, &scheduler.super, false);
   Main_ctor(&main_reactor, NULL, &env);
