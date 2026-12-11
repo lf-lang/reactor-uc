@@ -323,8 +323,6 @@ static lf_ret_t _TcpIpChannel_receive(NetworkChannel* untyped_self, FederateMess
     socket = self->fd;
   }
 
-  // calculating the maximum amount of bytes we can read
-  int bytes_available = TCP_IP_CHANNEL_BUFFERSIZE - self->read_index;
   int bytes_left = 0;
   bool read_more = true;
 
@@ -338,6 +336,17 @@ static lf_ret_t _TcpIpChannel_receive(NetworkChannel* untyped_self, FederateMess
   }
 
   while (read_more) {
+    // The space left behind the bytes already read. It shrinks with every partial read, so it is computed per recv.
+    int bytes_available = TCP_IP_CHANNEL_BUFFERSIZE - (int)self->read_index;
+    if (bytes_available <= 0) {
+      // A full buffer that still holds no complete message: the message is larger than TCP_IP_CHANNEL_BUFFERSIZE.
+      // recv with a length of 0 would return 0 and look like a closed connection.
+      TCP_IP_CHANNEL_ERR("Message larger than the read buffer (%d bytes), dropping the buffer",
+                         TCP_IP_CHANNEL_BUFFERSIZE);
+      self->read_index = 0;
+      return LF_ERR;
+    }
+
     // reading from socket
     ssize_t bytes_read = recv(socket, self->read_buffer + self->read_index, bytes_available, 0);
 
