@@ -104,15 +104,18 @@ static void ShutdownCoordinator_handle_time_proposal(ShutdownCoordinator* self, 
 /** Invoked by scheduler when handling any system event destined for ShutdownCoordinator. */
 static void ShutdownCoordinator_handle_system_event(SystemEventHandler* _self, SystemEvent* event) {
   ShutdownCoordinator* self = (ShutdownCoordinator*)_self;
-  ShutdownEvent* payload = (ShutdownEvent*)event->super.payload;
+  // Copy the payload and free its slot before handling it: the handler forwards the announcement, and a neighbor's
+  // next announcement must find its slot (one per neighbor, UcShutdownCoordinatorGenerator) free. No handler keeps
+  // the payload after it returns.
+  ShutdownEvent payload_copy = *(ShutdownEvent*)event->super.payload;
+  _self->payload_pool.free(&_self->payload_pool, event->super.payload);
+  ShutdownEvent* payload = &payload_copy;
   if (payload->msg.which_message == ShutdownCoordination_shutdown_time_announcement_tag) {
     LF_INFO(FED, "Handle: ShutdownCoordination time proposal tag");
     ShutdownCoordinator_handle_time_proposal(self, &payload->msg, payload->neighbor_index);
   } else {
     throw("Unknown shutdown message, which cannot be handled!");
   }
-
-  _self->payload_pool.free(&_self->payload_pool, event->super.payload);
 }
 
 void ShutdownCoordinator_shutdown(ShutdownCoordinator* self, interval_t shutdown_offset) {

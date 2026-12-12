@@ -355,9 +355,18 @@ static void ClockSynchronization_handle_request_sync(ClockSynchronization* self,
 }
 
 /** Handle system events. This is done synchronously from the runtime context. */
-static void ClockSynchronization_handle_system_event(SystemEventHandler* _self, SystemEvent* event) {
+static void ClockSynchronization_handle_system_event(SystemEventHandler* _self, SystemEvent* _event) {
   ClockSynchronization* self = (ClockSynchronization*)_self;
-  ClockSyncEvent* payload = (ClockSyncEvent*)event->super.payload;
+  // Copy the payload and free its slot before handling the message. A handler sends the next message of the round
+  // (e.g. the DelayRequest after a SyncResponse), and the reply can arrive before the handler returns (e.g. from a
+  // grandmaster on a fast host). With one incoming slot per neighbor (UcClockSyncGenerator), the reply would find
+  // the pool full and be dropped in every round. No handler keeps the payload after it returns.
+  ClockSyncEvent payload_copy = *(ClockSyncEvent*)_event->super.payload;
+  self->super.payload_pool.free(&self->super.payload_pool, _event->super.payload);
+  SystemEvent event_copy = *_event;
+  event_copy.super.payload = &payload_copy;
+  SystemEvent* event = &event_copy;
+  ClockSyncEvent* payload = &payload_copy;
   LF_DEBUG(CLOCK_SYNC, "Handle ClockSync system event %d from neighbor %d", payload->msg.which_message,
            payload->neighbor_index);
 
@@ -384,8 +393,6 @@ static void ClockSynchronization_handle_system_event(SystemEventHandler* _self, 
     ClockSynchronization_broadcast_priority(self);
     break;
   }
-
-  self->super.payload_pool.free(&self->super.payload_pool, event->super.payload);
 }
 
 void ClockSynchronization_ctor(ClockSynchronization* self, Environment* env, NeighborClock* neighbor_clock,
