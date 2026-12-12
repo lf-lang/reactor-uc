@@ -197,19 +197,20 @@ static lf_ret_t _TcpIpChannel_try_connect_server(NetworkChannel* untyped_self) {
     _TcpIpChannel_update_state(self, NETWORK_CHANNEL_STATE_CONNECTED);
     return LF_OK;
   } else {
+    // E.g. the client closed the connection before it was accepted (Zephyr: ECONNABORTED), no free descriptor
+    // (EMFILE) or network resources right now. Retry with a new listening socket after expected_connect_duration
+    // instead of ending the program. Staying in OPEN is no option either: the worker thread would bind the socket
+    // again, which fails because it is already bound.
     if (errno == EWOULDBLOCK || errno == EAGAIN) {
       if (!self->has_warned_about_connection_failure) {
         TCP_IP_CHANNEL_WARN("Accept failed with errno=%d. Will only print one warning.", errno);
         self->has_warned_about_connection_failure = true;
       }
-      return LF_OK;
     } else {
-      // E.g. no free descriptor (EMFILE) or network resources right now. Retry with a new listening socket after
-      // expected_connect_duration instead of ending the program.
       TCP_IP_CHANNEL_ERR("Accept failed. errno=%d", errno);
-      _TcpIpChannel_update_state(self, NETWORK_CHANNEL_STATE_CONNECTION_FAILED);
-      return LF_ERR;
     }
+    _TcpIpChannel_update_state(self, NETWORK_CHANNEL_STATE_CONNECTION_FAILED);
+    return LF_ERR;
   }
 }
 
