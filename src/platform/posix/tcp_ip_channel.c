@@ -78,29 +78,40 @@ static NetworkChannelState _TcpIpChannel_get_state(TcpIpChannel* self) {
   return state;
 }
 
+/**
+ * @brief Closes the descriptor *fd (if valid) and marks it invalid (-1), whether close() succeeds or not.
+ *
+ * A descriptor is invalidated even if close() fails: POSIX leaves its state unspecified then, and on Linux and Zephyr
+ * it is released anyway. Keeping the number would make a later close() hit a descriptor that another channel has
+ * been given in the meantime.
+ */
+static void _TcpIpChannel_close_fd(TcpIpChannel* self, int* fd, const char* name) {
+  (void)self;
+  if (*fd > 0) {
+    if (close(*fd) < 0) {
+      TCP_IP_CHANNEL_ERR("Error closing %s errno=%d", name, errno);
+    }
+  }
+  *fd = -1;
+}
+
+/**
+ * @brief Replaces the socket and the "send_failed" socketpair by new ones.
+ *
+ * All old descriptors are closed first, regardless of errors. If a new one cannot be created, it stays -1 and
+ * LF_ERR is returned; the worker thread then retries after expected_connect_duration. Returning early with closed
+ * but not invalidated descriptors made a single failure permanent: every later reset failed on the stale numbers
+ * (EBADF) before creating a new socket.
+ */
 static lf_ret_t _TcpIpChannel_reset_socket(TcpIpChannel* self) {
   FD_ZERO(&self->set);
-  if (self->fd > 0) {
-    if (close(self->fd) < 0) {
-      TCP_IP_CHANNEL_ERR("Error closing socket errno=%d", errno);
-      return LF_ERR;
-    }
-  }
-  if (self->send_failed_event_fds[0] > 0) {
-    if (close(self->send_failed_event_fds[0]) < 0) {
-      TCP_IP_CHANNEL_ERR("Error closing send_failed_event_fds[0] errno=%d", errno);
-      return LF_ERR;
-    }
-  }
-  if (self->send_failed_event_fds[1] > 0) {
-    if (close(self->send_failed_event_fds[1]) < 0) {
-      TCP_IP_CHANNEL_ERR("Error closing send_failed_event_fds[1] errno=%d", errno);
-      return LF_ERR;
-    }
-  }
+  _TcpIpChannel_close_fd(self, &self->fd, "socket");
+  _TcpIpChannel_close_fd(self, &self->send_failed_event_fds[0], "send_failed_event_fds[0]");
+  _TcpIpChannel_close_fd(self, &self->send_failed_event_fds[1], "send_failed_event_fds[1]");
 
   if ((self->fd = socket(self->protocol_family, SOCK_STREAM, 0)) < 0) {
     TCP_IP_CHANNEL_ERR("Error opening socket errno=%d", errno);
+    self->fd = -1;
     return LF_ERR;
   }
 
@@ -110,7 +121,9 @@ static lf_ret_t _TcpIpChannel_reset_socket(TcpIpChannel* self) {
   }
 
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, self->send_failed_event_fds) < 0) {
-    TCP_IP_CHANNEL_ERR("Failed to initialize \"send_failed\" socketpair file descriptors");
+    TCP_IP_CHANNEL_ERR("Failed to initialize \"send_failed\" socketpair file descriptors errno=%d", errno);
+    self->send_failed_event_fds[0] = -1;
+    self->send_failed_event_fds[1] = -1;
     return LF_ERR;
   }
 
@@ -407,9 +420,7 @@ static void TcpIpChannel_close_connection(NetworkChannel* untyped_self) {
     }
   }
 
-  if (close(self->fd) < 0) {
-    TCP_IP_CHANNEL_ERR("Error closing server socket %d", errno);
-  }
+  _TcpIpChannel_close_fd(self, &self->fd, "socket");
   _TcpIpChannel_update_state(self, NETWORK_CHANNEL_STATE_CLOSED);
 }
 
@@ -450,8 +461,10 @@ static void* _TcpIpChannel_worker_thread(void* untyped_self) {
     case NETWORK_CHANNEL_STATE_LOST_CONNECTION:
     case NETWORK_CHANNEL_STATE_CONNECTION_FAILED: {
       _lf_environment->platform->wait_for(_lf_environment->platform, self->super.expected_connect_duration);
-      _TcpIpChannel_reset_socket(self);
-      _TcpIpChannel_update_state(self, NETWORK_CHANNEL_STATE_OPEN);
+      // On failure, stay in this state and retry after the next wait.
+      if (_TcpIpChannel_reset_socket(self) == LF_OK) {
+        _TcpIpChannel_update_state(self, NETWORK_CHANNEL_STATE_OPEN);
+      }
     } break;
 
     case NETWORK_CHANNEL_STATE_CONNECTED: {
@@ -594,7 +607,9 @@ void TcpIpChannel_ctor(TcpIpChannel* self, const char* host, unsigned short port
   self->port = port;
   self->read_index = 0;
   self->client = 0;
-  self->fd = 0;
+  self->fd = -1;
+  self->send_failed_event_fds[0] = -1;
+  self->send_failed_event_fds[1] = -1;
   self->state = NETWORK_CHANNEL_STATE_UNINITIALIZED;
 
   self->super.is_connected = TcpIpChannel_is_connected;
