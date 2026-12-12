@@ -183,8 +183,8 @@ static bool is_invalid_or_open(int fd) { return fd == -1 || fcntl(fd, F_GETFD) !
 
 void test_socket_reset_recovers_from_failed_socket(void) {
   // Only the client is opened: its connects are refused, so its worker thread resets the socket every
-  // TCP_IP_CHANNEL_EXPECTED_CONNECT_DURATION. The server is opened only after the test, so it needs no new
-  // descriptors while they are not available.
+  // TCP_IP_CHANNEL_EXPECTED_CONNECT_DURATION. The server is opened only after the limit is restored, so this test
+  // checks only the client's reset (the server's accept() is tested by test_server_recovers_from_failed_accept).
   TEST_ASSERT_OK(client_channel->open_connection(client_channel));
 
   usleep(100000);
@@ -223,6 +223,43 @@ void test_socket_reset_recovers_from_failed_socket(void) {
   TEST_ASSERT_TRUE(client_channel->is_connected(client_channel));
 }
 
+void test_server_recovers_from_failed_accept(void) {
+  // Lower the soft limit to the lowest free number and fill any free numbers below it, so that every new descriptor
+  // fails with EMFILE. The server and client sockets already exist.
+  struct rlimit old_limit;
+  TEST_ASSERT_EQUAL(0, getrlimit(RLIMIT_NOFILE, &old_limit));
+  int lowest_free = dup(STDIN_FILENO);
+  TEST_ASSERT_TRUE(lowest_free >= 0);
+  close(lowest_free);
+  struct rlimit low_limit = {.rlim_cur = (rlim_t)lowest_free, .rlim_max = old_limit.rlim_max};
+  TEST_ASSERT_EQUAL(0, setrlimit(RLIMIT_NOFILE, &low_limit));
+  int fillers[64];
+  int num_fillers = 0;
+  while (num_fillers < 64 && (fillers[num_fillers] = dup(STDIN_FILENO)) >= 0) {
+    num_fillers++;
+  }
+
+  // The server binds and calls accept(), which fails with EMFILE (Linux allocates the new descriptor before it waits
+  // for a connection). The server must retry instead of ending the program.
+  TEST_ASSERT_OK(server_channel->open_connection(server_channel));
+
+  usleep(200000);
+
+  TEST_ASSERT_FALSE(server_channel->is_connected(server_channel));
+
+  // Once descriptors are available again, the server must accept the client.
+  for (int i = 0; i < num_fillers; i++) {
+    close(fillers[i]);
+  }
+  TEST_ASSERT_EQUAL(0, setrlimit(RLIMIT_NOFILE, &old_limit));
+  TEST_ASSERT_OK(client_channel->open_connection(client_channel));
+
+  sleep(1);
+
+  TEST_ASSERT_TRUE(server_channel->is_connected(server_channel));
+  TEST_ASSERT_TRUE(client_channel->is_connected(client_channel));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_open_connection_non_blocking);
@@ -230,5 +267,6 @@ int main(void) {
   RUN_TEST(test_server_send_and_client_recv);
   RUN_TEST(test_socket_reset);
   RUN_TEST(test_socket_reset_recovers_from_failed_socket);
+  RUN_TEST(test_server_recovers_from_failed_accept);
   return UNITY_END();
 }

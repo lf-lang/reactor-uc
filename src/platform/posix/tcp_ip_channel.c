@@ -98,13 +98,14 @@ static void _TcpIpChannel_close_fd(TcpIpChannel* self, int* fd, const char* name
 /**
  * @brief Replaces the socket and the "send_failed" socketpair by new ones.
  *
- * All old descriptors are closed first, regardless of errors. If a new one cannot be created, it stays -1 and
- * LF_ERR is returned; the worker thread then retries after expected_connect_duration. Returning early with closed
- * but not invalidated descriptors made a single failure permanent: every later reset failed on the stale numbers
- * (EBADF) before creating a new socket.
+ * On a server, the accepted connection of the previous socket is closed as well. All old descriptors are closed first,
+ * regardless of errors. If a new one cannot be created, it stays -1 and LF_ERR is returned; the worker thread then
+ * retries after expected_connect_duration. Returning early with closed but not invalidated descriptors made a single
+ * failure permanent: every later reset failed on the stale numbers (EBADF) before creating a new socket.
  */
 static lf_ret_t _TcpIpChannel_reset_socket(TcpIpChannel* self) {
   FD_ZERO(&self->set);
+  _TcpIpChannel_close_fd(self, &self->client, "client socket");
   _TcpIpChannel_close_fd(self, &self->fd, "socket");
   _TcpIpChannel_close_fd(self, &self->send_failed_event_fds[0], "send_failed_event_fds[0]");
   _TcpIpChannel_close_fd(self, &self->send_failed_event_fds[1], "send_failed_event_fds[1]");
@@ -203,8 +204,10 @@ static lf_ret_t _TcpIpChannel_try_connect_server(NetworkChannel* untyped_self) {
       }
       return LF_OK;
     } else {
+      // E.g. no free descriptor (EMFILE) or network resources right now. Retry with a new listening socket after
+      // expected_connect_duration instead of ending the program.
       TCP_IP_CHANNEL_ERR("Accept failed. errno=%d", errno);
-      throw("accept() failed");
+      _TcpIpChannel_update_state(self, NETWORK_CHANNEL_STATE_CONNECTION_FAILED);
       return LF_ERR;
     }
   }
@@ -414,12 +417,7 @@ static void TcpIpChannel_close_connection(NetworkChannel* untyped_self) {
     return;
   }
 
-  if (self->is_server && self->client != 0) {
-    if (close(self->client) < 0) {
-      TCP_IP_CHANNEL_ERR("Error closing client socket %d", errno);
-    }
-  }
-
+  _TcpIpChannel_close_fd(self, &self->client, "client socket");
   _TcpIpChannel_close_fd(self, &self->fd, "socket");
   _TcpIpChannel_update_state(self, NETWORK_CHANNEL_STATE_CLOSED);
 }
@@ -606,7 +604,7 @@ void TcpIpChannel_ctor(TcpIpChannel* self, const char* host, unsigned short port
   self->host = host;
   self->port = port;
   self->read_index = 0;
-  self->client = 0;
+  self->client = -1;
   self->fd = -1;
   self->send_failed_event_fds[0] = -1;
   self->send_failed_event_fds[1] = -1;
