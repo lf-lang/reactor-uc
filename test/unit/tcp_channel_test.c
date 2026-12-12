@@ -9,6 +9,8 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <errno.h>
+#include <sys/resource.h>
+#include <fcntl.h>
 
 #define MESSAGE_CONTENT "Hello World1234"
 #define MESSAGE_CONNECTION_ID 42
@@ -175,11 +177,58 @@ void test_socket_reset(void) {
   TEST_ASSERT_TRUE(client_channel->is_connected(client_channel));
 }
 
+static int min_int(int a, int b) { return a < b ? a : b; }
+
+static bool is_invalid_or_open(int fd) { return fd == -1 || fcntl(fd, F_GETFD) != -1; }
+
+void test_socket_reset_recovers_from_failed_socket(void) {
+  // Only the client is opened: its connects are refused, so its worker thread resets the socket every
+  // TCP_IP_CHANNEL_EXPECTED_CONNECT_DURATION. The server is opened only after the test, so it needs no new
+  // descriptors while they are not available.
+  TEST_ASSERT_OK(client_channel->open_connection(client_channel));
+
+  usleep(100000);
+
+  TEST_ASSERT_FALSE(client_channel->is_connected(client_channel));
+
+  // Make the client's next socket() fail with EMFILE: a new descriptor gets the lowest free number, which after the
+  // reset has closed the client's socket and socketpair is the smallest of these and of the currently lowest free
+  // number. Lowering the soft limit to that number fails every new descriptor, existing ones stay usable.
+  struct rlimit old_limit;
+  TEST_ASSERT_EQUAL(0, getrlimit(RLIMIT_NOFILE, &old_limit));
+  int lowest_free = dup(STDIN_FILENO);
+  TEST_ASSERT_TRUE(lowest_free >= 0);
+  close(lowest_free);
+  int limit =
+      min_int(lowest_free, min_int(_client_tcp_channel.fd, min_int(_client_tcp_channel.send_failed_event_fds[0],
+                                                                   _client_tcp_channel.send_failed_event_fds[1])));
+  struct rlimit low_limit = {.rlim_cur = (rlim_t)limit, .rlim_max = old_limit.rlim_max};
+  TEST_ASSERT_EQUAL(0, setrlimit(RLIMIT_NOFILE, &low_limit));
+
+  // Several resets fail meanwhile.
+  usleep(200000);
+
+  // Each descriptor of the client must be invalid (-1) or open, never a number that the reset closed.
+  TEST_ASSERT_TRUE(is_invalid_or_open(_client_tcp_channel.fd));
+  TEST_ASSERT_TRUE(is_invalid_or_open(_client_tcp_channel.send_failed_event_fds[0]));
+  TEST_ASSERT_TRUE(is_invalid_or_open(_client_tcp_channel.send_failed_event_fds[1]));
+
+  // Once descriptors are available again, the client's next reset must succeed and the channel must connect.
+  TEST_ASSERT_EQUAL(0, setrlimit(RLIMIT_NOFILE, &old_limit));
+  TEST_ASSERT_OK(server_channel->open_connection(server_channel));
+
+  sleep(1);
+
+  TEST_ASSERT_TRUE(server_channel->is_connected(server_channel));
+  TEST_ASSERT_TRUE(client_channel->is_connected(client_channel));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_open_connection_non_blocking);
   RUN_TEST(test_client_send_and_server_recv);
   RUN_TEST(test_server_send_and_client_recv);
   RUN_TEST(test_socket_reset);
+  RUN_TEST(test_socket_reset_recovers_from_failed_socket);
   return UNITY_END();
 }
