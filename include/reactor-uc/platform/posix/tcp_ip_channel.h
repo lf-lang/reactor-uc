@@ -12,10 +12,20 @@
 
 #define TCP_IP_CHANNEL_EXPECTED_CONNECT_DURATION MSEC(10)
 #define TCP_IP_CHANNEL_WORKER_THREAD_MAIN_LOOP_SLEEP MSEC(100)
+// The read and the write buffer each hold one delimited message, so this is the largest message the channel can
+// send or receive (the length prefix included). Every channel has both buffers and its own receive thread, so on
+// a microcontroller with many peers these sizes dominate the RAM per peer; they can be lowered at compile time
+// (e.g. to the CoAP channel's COAP_UDP_IP_CHANNEL_MAX_MESSAGE_SIZE).
+#ifndef TCP_IP_CHANNEL_BUFFERSIZE
 #define TCP_IP_CHANNEL_BUFFERSIZE 1024
+#endif
 #define TCP_IP_CHANNEL_NUM_RETRIES 255
+#ifndef TCP_IP_CHANNEL_RECV_THREAD_STACK_SIZE
 #define TCP_IP_CHANNEL_RECV_THREAD_STACK_SIZE 2048
+#endif
+#ifndef TCP_IP_CHANNEL_RECV_THREAD_STACK_GUARD_SIZE
 #define TCP_IP_CHANNEL_RECV_THREAD_STACK_GUARD_SIZE 128
+#endif
 
 typedef struct TcpIpChannel TcpIpChannel;
 typedef struct FederatedConnectionBundle FederatedConnectionBundle;
