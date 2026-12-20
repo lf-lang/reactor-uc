@@ -61,7 +61,57 @@ dependencies {
     mwe2 "org.eclipse.xtext:org.eclipse.xtext.xtext.generator:$xtextVersion"
 }
 
+// Xtext's AntlrToolFacade needs the patched ANTLR 3.2 generator jar at core/.antlr-generator-3.2.0-patch.jar and
+// downloads it from download.itemis.com if it is missing, which fails whenever that server is down. Provide the jar
+// before the MWE2 workflow runs instead. Lookup order:
+//   1. Already at core/.antlr-generator-3.2.0-patch.jar (previous build or CI cache)
+//   2. Committed copy at gradle/antlr-generator-3.2.0-patch.jar
+//   3. Download from download.itemis.com (checked against the known SHA-256 of the jar)
+def antlrPatchJarSha256 = '35853e64321ed8aded0bf89b791db4af0a18b362c7c084fb8a46c78dca21f74e'
+def antlrPatchJarUrls = [
+    'https://download.itemis.com/antlr-generator-3.2.0-patch.jar',
+    'http://download.itemis.com/antlr-generator-3.2.0-patch.jar'
+]
+
+tasks.register('provideAntlrPatchJar') {
+    def targetFile = file('.antlr-generator-3.2.0-patch.jar')
+    def committedFile = rootProject.file('gradle/antlr-generator-3.2.0-patch.jar')
+    outputs.file targetFile
+    doLast {
+        if (targetFile.exists()) return
+        if (committedFile.exists()) {
+            copy {
+                from committedFile
+                into projectDir
+                rename { targetFile.name }
+            }
+            return
+        }
+        def tmpFile = file('.antlr-generator-3.2.0-patch.part.jar') // *.jar is gitignored
+        for (url in antlrPatchJarUrls) {
+            try {
+                ant.get(src: url, dest: tmpFile, verbose: false)
+                def sha = java.security.MessageDigest.getInstance('SHA-256').digest(tmpFile.bytes).encodeHex().toString()
+                if (sha != antlrPatchJarSha256) {
+                    logger.warn("Checksum mismatch for ${url}: ${sha}")
+                    tmpFile.delete()
+                    continue
+                }
+                tmpFile.renameTo(targetFile)
+                logger.lifecycle("Downloaded antlr-generator-3.2.0-patch.jar from ${url}")
+                return
+            } catch (Exception e) {
+                logger.warn("Failed to download ${url}: ${e.message}")
+            }
+        }
+        throw new GradleException(
+            "Could not obtain antlr-generator-3.2.0-patch.jar. Download it manually from ${antlrPatchJarUrls[0]}\n" +
+            "and place it at ${committedFile.absolutePath}")
+    }
+}
+
 tasks.register('generateXtextLanguage', JavaExec) {
+    dependsOn provideAntlrPatchJar
     mainClass = 'org.eclipse.emf.mwe2.launch.runtime.Mwe2Launcher'
     classpath = configurations.mwe2
     inputs.file "src/main/java/org/lflang/GenerateLinguaFranca.mwe2"
