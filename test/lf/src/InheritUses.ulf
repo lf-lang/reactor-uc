@@ -1,0 +1,24 @@
+
+reactor Base {
+  input in:int
+
+  reaction(in) {=
+    validate(in->value == 42);
+  =}
+}
+
+reactor Derived extends Base {
+  reaction(startup) in {=
+    validate(lf_is_present(in));
+    validate(in->value == 42);
+  =}
+}
+
+@platform("native")
+main reactor {
+  d = new Derived()
+
+  reaction(startup) -> d.in {=
+    lf_set(d.in, 42);
+  =}
+}
