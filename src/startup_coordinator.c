@@ -339,14 +339,24 @@ static void StartupCoordinator_handle_start_time_proposal(StartupCoordinator* se
     if (self->state == StartupCoordinationState_NEGOTIATING) {
       // An event scheduled locally, means that we should start the start time negotiation.
       validate(self->start_time_proposal_step == 0); // We should not have started the negotiation yet.
-      self->start_time_proposal_step = 1;
-      // Calculate and broadcast our own initial proposal.
-      instant_t my_proposal;
-      if ((env_fed->do_clock_sync && env_fed->clock_sync->is_grandmaster) || !env_fed->do_clock_sync) {
-        my_proposal = self->env->get_physical_time(self->env) + (MSEC(100) * self->longest_path);
-      } else {
-        my_proposal = NEVER;
+
+      // A federate is ready when its clock is synchronized, not when it is connected. The negotiation
+      // completes only with a proposal of every federate, so holding ours back makes the federation wait.
+      // Without this a federate starts on a clock that is not set yet, unless that clock happens to be
+      // behind the grandmaster's by more than the clock synchronization needs.
+      if (env_fed->do_clock_sync && !env_fed->clock_sync->has_initial_sync) {
+        LF_DEBUG(FED, "Clock not synchronized yet, holding back the start time proposal");
+        StartupCoordinator_schedule_system_self_event(self, self->env->get_physical_time(self->env) + MSEC(100),
+                                                      StartupCoordination_start_time_proposal_tag);
+        return;
       }
+
+      self->start_time_proposal_step = 1;
+      // Calculate and broadcast our own initial proposal. Our clock is the grandmaster's now, or there is
+      // no clock synchronization, so every federate proposes its own time. The largest proposal is taken:
+      // that of the federate which was ready last, so the start time is not in the past for anyone,
+      // however long a clock took to synchronize.
+      instant_t my_proposal = self->env->get_physical_time(self->env) + (MSEC(100) * self->longest_path);
       send_start_time_proposal(self, my_proposal, self->start_time_proposal_step);
 
       // We might have already received a proposal from a neighbor so we need to compare it with our own,

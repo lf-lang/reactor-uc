@@ -112,10 +112,15 @@ typedef struct _RequestSync {
     int32_t sequence_number;
 } RequestSync;
 
-/* The SyncResponse is sent from master->slave with T1 timestamp. The slave timestamps the reception with T2. */
+/* The SyncResponse is sent from master->slave with T1 timestamp. The slave timestamps the reception with T2.
+ `correction` is what the master's synchronized clock adds to its hardware clock at `time`, so that
+ `time - correction` is the master's hardware time. It is 0 for a grandmaster. `synchronized` tells whether
+ the master's own clock has been set; it is true for a grandmaster. */
 typedef struct _SyncResponse {
     int32_t sequence_number;
     int64_t time;
+    int64_t correction;
+    bool synchronized;
 } SyncResponse;
 
 /* The slave sends a DelayRequest to the master, the slave stores the transmit time T3. */
@@ -124,10 +129,13 @@ typedef struct _DelayRequest {
 } DelayRequest;
 
 /* The master responds to the DelayRequest with a DelayResponse containing the timestamp T4 of the reception
- of the DelayRequest. */
+ of the DelayRequest.
+ `correction` and `synchronized` are as in the SyncResponse. */
 typedef struct _DelayResponse {
     int32_t sequence_number;
     int64_t time;
+    int64_t correction;
+    bool synchronized;
 } DelayResponse;
 
 /* A union of all messages that are handled by the ClockSynchronization object. */
@@ -203,9 +211,9 @@ extern "C" {
 #define ClockPriorityBroadcastRequest_init_default {0}
 #define ClockPriority_init_default               {0}
 #define RequestSync_init_default                 {0}
-#define SyncResponse_init_default                {0, 0}
+#define SyncResponse_init_default                {0, 0, 0, 0}
 #define DelayRequest_init_default                {0}
-#define DelayResponse_init_default               {0, 0}
+#define DelayResponse_init_default               {0, 0, 0, 0}
 #define ClockSyncMessage_init_default            {0, {ClockPriorityRequest_init_default}}
 #define FederateMessage_init_default             {0, {TaggedMessage_init_default}}
 #define Tag_init_zero                            {0, 0}
@@ -223,9 +231,9 @@ extern "C" {
 #define ClockPriorityBroadcastRequest_init_zero  {0}
 #define ClockPriority_init_zero                  {0}
 #define RequestSync_init_zero                    {0}
-#define SyncResponse_init_zero                   {0, 0}
+#define SyncResponse_init_zero                   {0, 0, 0, 0}
 #define DelayRequest_init_zero                   {0}
-#define DelayResponse_init_zero                  {0, 0}
+#define DelayResponse_init_zero                  {0, 0, 0, 0}
 #define ClockSyncMessage_init_zero               {0, {ClockPriorityRequest_init_zero}}
 #define FederateMessage_init_zero                {0, {TaggedMessage_init_zero}}
 
@@ -255,9 +263,13 @@ extern "C" {
 #define RequestSync_sequence_number_tag          1
 #define SyncResponse_sequence_number_tag         1
 #define SyncResponse_time_tag                    2
+#define SyncResponse_correction_tag              3
+#define SyncResponse_synchronized_tag            4
 #define DelayRequest_sequence_number_tag         1
 #define DelayResponse_sequence_number_tag        1
 #define DelayResponse_time_tag                   2
+#define DelayResponse_correction_tag             3
+#define DelayResponse_synchronized_tag           4
 #define ClockSyncMessage_priority_request_tag    1
 #define ClockSyncMessage_priority_tag            2
 #define ClockSyncMessage_request_sync_tag        3
@@ -370,7 +382,9 @@ X(a, STATIC,   REQUIRED, INT32,    sequence_number,   1)
 
 #define SyncResponse_FIELDLIST(X, a) \
 X(a, STATIC,   REQUIRED, INT32,    sequence_number,   1) \
-X(a, STATIC,   REQUIRED, INT64,    time,              2)
+X(a, STATIC,   REQUIRED, INT64,    time,              2) \
+X(a, STATIC,   REQUIRED, INT64,    correction,        3) \
+X(a, STATIC,   REQUIRED, BOOL,     synchronized,      4)
 #define SyncResponse_CALLBACK NULL
 #define SyncResponse_DEFAULT NULL
 
@@ -381,7 +395,9 @@ X(a, STATIC,   REQUIRED, INT32,    sequence_number,   1)
 
 #define DelayResponse_FIELDLIST(X, a) \
 X(a, STATIC,   REQUIRED, INT32,    sequence_number,   1) \
-X(a, STATIC,   REQUIRED, INT64,    time,              2)
+X(a, STATIC,   REQUIRED, INT64,    time,              2) \
+X(a, STATIC,   REQUIRED, INT64,    correction,        3) \
+X(a, STATIC,   REQUIRED, BOOL,     synchronized,      4)
 #define DelayResponse_CALLBACK NULL
 #define DelayResponse_DEFAULT NULL
 
@@ -462,9 +478,9 @@ extern const pb_msgdesc_t FederateMessage_msg;
 #define ClockPriorityBroadcastRequest_size       0
 #define ClockPriorityRequest_size                0
 #define ClockPriority_size                       11
-#define ClockSyncMessage_size                    24
+#define ClockSyncMessage_size                    37
 #define DelayRequest_size                        11
-#define DelayResponse_size                       22
+#define DelayResponse_size                       35
 #define EXTERNAL_PROTO_MESSAGE_PB_H_MAX_SIZE     FederateMessage_size
 #define FederateMessage_size                     868
 #define JoiningTimeAnnouncement_size             11
@@ -477,7 +493,7 @@ extern const pb_msgdesc_t FederateMessage_msg;
 #define StartupCoordination_size                 24
 #define StartupHandshakeRequest_size             0
 #define StartupHandshakeResponse_size            2
-#define SyncResponse_size                        22
+#define SyncResponse_size                        35
 #define Tag_size                                 17
 #define TaggedMessage_size                       865
 

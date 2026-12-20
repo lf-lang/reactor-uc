@@ -92,9 +92,14 @@ message RequestSync {
 }
 
 // The SyncResponse is sent from master->slave with T1 timestamp. The slave timestamps the reception with T2.
+// `correction` is what the master's synchronized clock adds to its hardware clock at `time`, so that
+// `time - correction` is the master's hardware time. It is 0 for a grandmaster. `synchronized` tells whether
+// the master's own clock has been set; it is true for a grandmaster.
 message SyncResponse {
   required int32 sequence_number = 1;
   required int64 time = 2;
+  required int64 correction = 3;
+  required bool synchronized = 4;
 }
 
 // The slave sends a DelayRequest to the master, the slave stores the transmit time T3.
@@ -104,9 +109,12 @@ message DelayRequest {
 
 // The master responds to the DelayRequest with a DelayResponse containing the timestamp T4 of the reception
 // of the DelayRequest.
+// `correction` and `synchronized` are as in the SyncResponse.
 message DelayResponse {
   required int32 sequence_number = 1;
   required int64 time = 2;
+  required int64 correction = 3;
+  required bool synchronized = 4;
 }
 
 // A union of all messages that are handled by the ClockSynchronization object.
